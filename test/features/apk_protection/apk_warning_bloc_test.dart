@@ -121,7 +121,7 @@ void main() {
       await db.close();
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
-        const MethodChannel('uz.aisurface.firiblock/apk_notifications'),
+        const MethodChannel('uz.aisurface.aimuhofiz/apk_notifications'),
         null,
       );
     });

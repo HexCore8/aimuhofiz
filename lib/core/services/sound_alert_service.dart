@@ -1,4 +1,5 @@
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Service to play alert sounds based on threat level
@@ -41,7 +42,7 @@ class SoundAlertService {
       // Add haptic feedback for intensity (higher score = stronger haptic)
       _playHapticFeedback(score);
     } catch (e) {
-      print('Error playing threat alert: $e');
+      debugPrint('Error playing threat alert: $e');
       // Fallback: Use haptic feedback only if audio fails
       _playHapticFeedback(score);
     }
@@ -107,7 +108,7 @@ class SoundAlertService {
       await Future.delayed(const Duration(milliseconds: 200));
       HapticFeedback.heavyImpact();
     } catch (e) {
-      print('Error playing danger alert: $e');
+      debugPrint('Error playing danger alert: $e');
       HapticFeedback.heavyImpact();
     }
   }
@@ -117,7 +118,7 @@ class SoundAlertService {
     try {
       await _audioPlayer.stop();
     } catch (e) {
-      print('Error stopping alert: $e');
+      debugPrint('Error stopping alert: $e');
     }
   }
 

@@ -215,7 +215,7 @@ class CallBloc extends Bloc<CallEvent, CallBlocState> {
       case CallStateEnum.ENDED:
       case CallStateEnum.FAILED:
         _stopCallTimer();
-        _stopFraudMonitoring();
+        await _stopFraudMonitoring();
         final cause = sipEvent.callState.cause?.toString();
         emit(CallEndedState(reason: cause));
         await Future.delayed(const Duration(seconds: 2));
@@ -250,17 +250,23 @@ class CallBloc extends Bloc<CallEvent, CallBlocState> {
     final monitoringService = CallMonitoringService();
     // Set callback so fraud results flow into CallBloc
     monitoringService.onFraudDetected = (FraudResult result) {
+      if (isClosed) return;
       add(FraudScoreUpdatedEvent(result));
     };
     // Set callback for server-side streaming results
     monitoringService.onServerStreamResult = (ServerStreamResult result) {
+      if (isClosed) return;
       add(ServerStreamResultEvent(result));
     };
     monitoringService.startMonitoringCall(remoteNumber, direction: direction);
   }
 
-  void _stopFraudMonitoring() {
-    CallMonitoringService().stopMonitoringCall();
+  Future<void> _stopFraudMonitoring() async {
+    try {
+      await CallMonitoringService().stopMonitoringCall();
+    } catch (e) {
+      debugPrint('CallBloc: stopMonitoringCall threw: $e');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -284,9 +290,14 @@ class CallBloc extends Bloc<CallEvent, CallBlocState> {
   // ---------------------------------------------------------------------------
 
   @override
-  Future<void> close() {
+  Future<void> close() async {
     _stopCallTimer();
-    _callEventSubscription?.cancel();
+    await _callEventSubscription?.cancel();
+    // If a call is in flight when the BLoC closes (page pop, app kill),
+    // stop fraud monitoring so the microphone, WS, and recorder are released.
+    if (CallMonitoringService().isMonitoring) {
+      await _stopFraudMonitoring();
+    }
     return super.close();
   }
 }

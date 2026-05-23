@@ -1,4 +1,4 @@
-package uz.aisurface.firiblock
+package uz.aisurface.aimuhofiz
 
 import android.app.Activity
 import android.content.ContentResolver

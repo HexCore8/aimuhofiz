@@ -1,4 +1,4 @@
-package uz.aisurface.firiblock
+package uz.aisurface.aimuhofiz
 
 import android.net.Uri
 import android.os.Build

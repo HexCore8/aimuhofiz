@@ -1,4 +1,4 @@
-package uz.aisurface.firiblock
+package uz.aisurface.aimuhofiz
 
 import android.app.Notification
 import android.service.notification.NotificationListenerService

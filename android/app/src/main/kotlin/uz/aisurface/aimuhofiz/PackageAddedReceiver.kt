@@ -1,4 +1,4 @@
-package uz.aisurface.firiblock
+package uz.aisurface.aimuhofiz
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -29,7 +29,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
         private const val TAG = "PackageAddedReceiver"
         const val CHANNEL_ID = "apk_protection_alerts"
         const val NOTIFICATION_ACTION_OPEN_AUDIT =
-            "uz.aisurface.firiblock.ACTION_OPEN_AUDIT"
+            "uz.aisurface.aimuhofiz.ACTION_OPEN_AUDIT"
     }
 
     override fun onReceive(context: Context, intent: Intent) {

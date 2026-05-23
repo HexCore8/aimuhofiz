@@ -60,7 +60,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel('uz.aisurface.firiblock/installed_apps'),
+      const MethodChannel('uz.aisurface.aimuhofiz/installed_apps'),
       (call) async => null,
     );
   });
@@ -68,7 +68,7 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
-      const MethodChannel('uz.aisurface.firiblock/installed_apps'),
+      const MethodChannel('uz.aisurface.aimuhofiz/installed_apps'),
       null,
     );
   });

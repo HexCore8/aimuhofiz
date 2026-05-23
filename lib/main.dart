@@ -82,7 +82,7 @@ void overlayMain() {
 ///
 /// Runs a minimal MaterialApp with the full-screen [ApkWarningPage]. The
 /// native side pushes the install payload via the
-/// `uz.aisurface.firiblock/apk_intercept` MethodChannel.
+/// `uz.aisurface.aimuhofiz/apk_intercept` MethodChannel.
 @pragma("vm:entry-point")
 void apkWarningMain() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -150,8 +150,12 @@ class _MyAppState extends State<MyApp> {
       return;
     }
 
+    if (!context.mounted) return;
+
     // Show permission rationale first (only on first launch)
     await _permissionService.showPermissionRationale(context);
+
+    if (!context.mounted) return;
 
     // Request all permissions
     final allGranted = await _permissionService.requestAllPermissions(context);
@@ -162,23 +166,40 @@ class _MyAppState extends State<MyApp> {
   }
 
   Future<void> _checkForStoredThreat() async {
-    // Check if app was opened from threat overlay/notification
+    // Check if app was opened from threat overlay/notification.
     final threatData = await ThreatOverlayService.getStoredThreatData();
-    if (threatData != null && navigatorKey.currentContext != null) {
-      // Navigate to threat page after a short delay
-      Future.delayed(const Duration(milliseconds: 500), () {
-        if (navigatorKey.currentContext != null) {
-          Navigator.of(navigatorKey.currentContext!).push(
-            MaterialPageRoute(
-              builder: (context) => OngoingThreatPage(
-                fraudResult: ThreatOverlayService.currentThreat,
-                phoneNumber: ThreatOverlayService.currentPhoneNumber,
-              ),
-            ),
-          );
-        }
-      });
+    if (threatData == null) return;
+
+    // Only honor stored threats that are recent. Stored data lives in
+    // SharedPreferences across sessions, so without a recency check we'd
+    // re-push OngoingThreatPage on every cold start days after the call.
+    final timestampStr = threatData['timestamp'] as String?;
+    final stamped = timestampStr != null ? DateTime.tryParse(timestampStr) : null;
+    final age = stamped != null
+        ? DateTime.now().difference(stamped)
+        : const Duration(hours: 1);
+    if (age >= const Duration(minutes: 5)) {
+      await ThreatOverlayService.clearStoredThreatData();
+      return;
     }
+
+    // Consume the stored data so it doesn't re-fire on the next cold start.
+    await ThreatOverlayService.clearStoredThreatData();
+
+    if (navigatorKey.currentContext == null) return;
+
+    Future.delayed(const Duration(milliseconds: 500), () {
+      final ctx = navigatorKey.currentContext;
+      if (ctx == null || !ctx.mounted) return;
+      Navigator.of(ctx).push(
+        MaterialPageRoute(
+          builder: (context) => OngoingThreatPage(
+            fraudResult: ThreatOverlayService.currentThreat,
+            phoneNumber: ThreatOverlayService.currentPhoneNumber,
+          ),
+        ),
+      );
+    });
   }
 
   void _showApkAuditModal(ApkProtectionConcerned state) {

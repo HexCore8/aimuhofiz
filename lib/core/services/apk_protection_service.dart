@@ -200,12 +200,20 @@ class ApkProtectionService {
       final apps = await _installedAppsService.listInstalledApps();
       debugPrint('ApkProtectionService: scanning ${apps.length} packages');
 
+      // Resolve all packages in a single batched call. The legitimacy
+      // service coalesces server lookups internally, so this collapses
+      // up to N round-trips into one chunked POST instead of issuing N
+      // serial HTTP requests (which on a 200-app device with cache misses
+      // could take minutes).
+      final results = await _legitimacyService!.resolveBatch(apps);
+
       final trusted = <InstalledApp>[];
       final unverified = <InstalledApp>[];
       final flagged = <InstalledApp>[];
 
-      for (final info in apps) {
-        final result = await _legitimacyService!.resolve(info);
+      for (var i = 0; i < apps.length; i++) {
+        final info = apps[i];
+        final result = results[i];
         final entity = info.toDomain(
           verdict: result.verdict,
           publisher: result.publisher,

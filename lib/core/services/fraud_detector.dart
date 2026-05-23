@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 
@@ -41,9 +42,9 @@ class FraudDetector {
       );
 
       _isInitialized = true;
-      print('FraudDetector initialized successfully');
+      debugPrint('FraudDetector initialized successfully');
     } catch (e) {
-      print('Error initializing FraudDetector: $e');
+      debugPrint('Error initializing FraudDetector: $e');
       rethrow;
     }
   }
@@ -143,7 +144,7 @@ class FraudDetector {
         _interpreter!.run(input, output);
         mlScore = output[0][0];
       } catch (e) {
-        print('ML inference primary error: $e');
+        debugPrint('ML inference primary error: $e');
         // Fall back to batch 16 if model requires it
         try {
           final input = List.generate(16, (_) => padded);
@@ -151,12 +152,12 @@ class FraudDetector {
           _interpreter?.run(input, output);
           mlScore = output[0][0];
         } catch (e2) {
-          print('ML inference fallback error: $e2');
+          debugPrint('ML inference fallback error: $e2');
         }
       }
-      print('ML raw score: $mlScore');
+      debugPrint('ML raw score: $mlScore');
     } catch (e) {
-      print('ML inference error: $e');
+      debugPrint('ML inference error: $e');
     }
 
     // 2. Keyword detection

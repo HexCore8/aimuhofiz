@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 
 /// Metadata about an intercepted APK install attempt.
 ///
-/// Sent over the `uz.aisurface.firiblock/apk_intercept` MethodChannel as the
+/// Sent over the `uz.aisurface.aimuhofiz/apk_intercept` MethodChannel as the
 /// payload of `onWarningReady`. The Dart side parses this into a domain object
 /// for the warning page.
 @immutable

@@ -1,4 +1,4 @@
-package uz.aisurface.firiblock
+package uz.aisurface.aimuhofiz
 
 import android.os.Handler
 import android.os.Looper

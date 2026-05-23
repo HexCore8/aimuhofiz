@@ -215,7 +215,7 @@ class _AIChatPageState extends State<AIChatPage> {
             decoration: BoxDecoration(
               color: const Color(0xFF131d2b),
               border: Border(
-                top: BorderSide(color: Colors.white.withOpacity(0.1)),
+                top: BorderSide(color: Colors.white.withValues(alpha:0.1)),
               ),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
@@ -229,13 +229,13 @@ class _AIChatPageState extends State<AIChatPage> {
                       style: const TextStyle(color: Colors.white),
                       decoration: InputDecoration(
                         hintText: _isLoading ? 'Javob kutilmoqda...' : 'Savol bering...',
-                        hintStyle: TextStyle(color: Colors.white.withOpacity(0.4)),
+                        hintStyle: TextStyle(color: Colors.white.withValues(alpha:0.4)),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(24),
                           borderSide: BorderSide.none,
                         ),
                         filled: true,
-                        fillColor: Colors.white.withOpacity(0.05),
+                        fillColor: Colors.white.withValues(alpha:0.05),
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 20,
                           vertical: 10,
@@ -301,13 +301,13 @@ class ChatMessage extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.05),
+              color: Colors.white.withValues(alpha:0.05),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Text(
               text,
               style: TextStyle(
-                color: Colors.white.withOpacity(0.6),
+                color: Colors.white.withValues(alpha:0.6),
                 fontSize: 12,
                 fontStyle: FontStyle.italic,
               ),
@@ -436,7 +436,7 @@ class _ThreeDotsLoadingState extends State<ThreeDotsLoading>
           decoration: BoxDecoration(
             color: index == _currentIndex
                 ? Colors.white
-                : Colors.white.withOpacity(0.4),
+                : Colors.white.withValues(alpha:0.4),
             shape: BoxShape.circle,
           ),
         );

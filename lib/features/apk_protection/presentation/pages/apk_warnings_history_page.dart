@@ -189,7 +189,7 @@ class _ApkWarningsHistoryPageState extends State<ApkWarningsHistoryPage> {
 
   String _formatTimestamp(DateTime t) {
     final local = t.toLocal();
-    final two = (int v) => v.toString().padLeft(2, '0');
+    String two(int v) => v.toString().padLeft(2, '0');
     return '${local.year}-${two(local.month)}-${two(local.day)} '
         '${two(local.hour)}:${two(local.minute)}';
   }

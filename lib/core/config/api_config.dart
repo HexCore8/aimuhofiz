@@ -1,8 +1,29 @@
 /// Central API configuration.
+///
+/// Endpoint and credentials are read from `--dart-define` at build time so
+/// CI / release builds can inject production values without source changes.
+/// The dev defaults baked into the binary keep local builds working without
+/// extra flags.
+///
+/// Example:
+///   flutter build apk --dart-define=MUHOFIZ_BASE_URL=https://api.example.com \
+///                     --dart-define=MUHOFIZ_WS_URL=wss://api.example.com \
+///                     --dart-define=MUHOFIZ_API_KEY=...
 class ApiConfig {
-  static const String baseUrl = 'http://38.210.227.189:8080';
-  static const String wsUrl = 'ws://38.210.227.189:8080';
-  static const String apiKey = 'muhofiz-demo-key-2024';
+  static const String baseUrl = String.fromEnvironment(
+    'MUHOFIZ_BASE_URL',
+    defaultValue: 'http://38.210.227.189:8080',
+  );
+
+  static const String wsUrl = String.fromEnvironment(
+    'MUHOFIZ_WS_URL',
+    defaultValue: 'ws://38.210.227.189:8080',
+  );
+
+  static const String apiKey = String.fromEnvironment(
+    'MUHOFIZ_API_KEY',
+    defaultValue: 'muhofiz-demo-key-2024',
+  );
 
   // --- Endpoints ---
   /// Batch legitimacy lookup for installed Android package ids.

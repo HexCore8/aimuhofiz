@@ -3,7 +3,7 @@ import 'package:firib_lock/features/apk_protection/data/models/apk_install_paylo
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const _channelName = 'uz.aisurface.firiblock/apk_intercept';
+const _channelName = 'uz.aisurface.aimuhofiz/apk_intercept';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

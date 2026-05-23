@@ -1,26 +1,58 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:record/record.dart';
 
-/// Service that records call audio to local files.
+/// Service that owns the device microphone, records call audio to a local WAV
+/// file, and re-broadcasts the raw PCM stream so other consumers (e.g. the
+/// WebSocket streaming pipeline) can subscribe without opening a second
+/// `AudioRecorder` against the same hardware microphone.
+///
+/// Format: 16 kHz · 16-bit · mono PCM written as a standard WAV file. WAV is
+/// chosen over AAC m4a so that a single PCM stream can simultaneously feed
+/// the file writer AND the WebSocket pipeline — the `record` package can
+/// only hold one encoder per recorder, so attempting to run AAC and PCM
+/// recorders in parallel produces silent audio on most Android devices.
 class AudioRecordingService {
   static final AudioRecordingService _instance =
       AudioRecordingService._internal();
   factory AudioRecordingService() => _instance;
   AudioRecordingService._internal();
 
+  // Audio format constants — must match server expectations on `/api/v1/stream`.
+  static const int _sampleRate = 16000;
+  static const int _bitsPerSample = 16;
+  static const int _channels = 1;
+  static const int _wavHeaderSize = 44;
+
   AudioRecorder? _recorder;
   String? _currentFilePath;
   bool _isRecording = false;
 
+  RandomAccessFile? _wavFile;
+  int _pcmByteCount = 0;
+  StreamSubscription<Uint8List>? _recorderSubscription;
+  StreamController<Uint8List>? _pcmController;
+
   bool get isRecording => _isRecording;
   String? get currentFilePath => _currentFilePath;
 
-  /// Start recording audio for a call.
-  /// Returns the file path where recording will be saved.
+  /// Broadcast PCM stream from the active recording session. Subscribe to
+  /// receive raw 16 kHz / 16-bit / mono PCM chunks. Returns an empty stream
+  /// when no recording is in progress.
+  Stream<Uint8List> get pcmStream =>
+      _pcmController?.stream ?? const Stream.empty();
+
+  /// Start recording audio for a call. Returns the WAV file path on success,
+  /// or null if the microphone is unavailable or the recorder fails to start.
   Future<String?> startRecording(String phoneNumber) async {
+    if (_isRecording) {
+      debugPrint('AudioRecordingService: already recording — ignoring start');
+      return _currentFilePath;
+    }
+
     try {
       _recorder ??= AudioRecorder();
 
@@ -33,16 +65,31 @@ class AudioRecordingService {
       final dir = await _getRecordingsDirectory();
       final sanitized = phoneNumber.replaceAll(RegExp(r'[^\d+]'), '');
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final fileName = '${sanitized}_$timestamp.m4a';
+      final fileName = '${sanitized}_$timestamp.wav';
       _currentFilePath = p.join(dir.path, fileName);
 
-      await _recorder!.start(
+      // Open the WAV file and reserve space for the header (rewritten on stop).
+      final file = File(_currentFilePath!);
+      _wavFile = await file.open(mode: FileMode.write);
+      await _wavFile!.writeFrom(_buildWavHeader(0));
+      _pcmByteCount = 0;
+
+      _pcmController = StreamController<Uint8List>.broadcast();
+
+      final stream = await _recorder!.startStream(
         const RecordConfig(
-          encoder: AudioEncoder.aacLc,
-          bitRate: 128000,
-          sampleRate: 44100,
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: _sampleRate,
+          numChannels: _channels,
+          autoGain: true,
+          echoCancel: true,
+          noiseSuppress: true,
         ),
-        path: _currentFilePath!,
+      );
+
+      _recorderSubscription = stream.listen(
+        _onPcmChunk,
+        onError: (e) => debugPrint('AudioRecordingService: PCM stream error: $e'),
       );
 
       _isRecording = true;
@@ -50,56 +97,143 @@ class AudioRecordingService {
       return _currentFilePath;
     } catch (e) {
       debugPrint('AudioRecordingService: Failed to start recording: $e');
-      _isRecording = false;
-      _currentFilePath = null;
+      await _cleanupOnFailure();
       return null;
     }
   }
 
-  /// Stop recording and return the file path.
-  /// Returns null if no recording was in progress or file is invalid.
+  Future<void> _onPcmChunk(Uint8List chunk) async {
+    if (!_isRecording) return;
+    _pcmByteCount += chunk.length;
+    try {
+      await _wavFile?.writeFrom(chunk);
+    } catch (e) {
+      debugPrint('AudioRecordingService: WAV write error: $e');
+    }
+    _pcmController?.add(chunk);
+  }
+
+  /// Stop recording and return the WAV file path. Returns null if no recording
+  /// was in progress or the file ended up too small to be useful.
   Future<String?> stopRecording() async {
     if (!_isRecording || _recorder == null) {
       debugPrint('AudioRecordingService: No recording in progress');
       return null;
     }
 
-    try {
-      final path = await _recorder!.stop();
-      _isRecording = false;
+    final pathSnapshot = _currentFilePath;
+    final byteCountSnapshot = _pcmByteCount;
+    _isRecording = false;
 
-      if (path == null || path.isEmpty) {
-        debugPrint('AudioRecordingService: Recorder returned no path');
-        _currentFilePath = null;
-        return null;
+    try {
+      await _recorderSubscription?.cancel();
+      _recorderSubscription = null;
+
+      try {
+        await _recorder!.stop();
+      } catch (e) {
+        debugPrint('AudioRecordingService: Recorder stop error: $e');
       }
 
-      // Validate the file exists and has content
-      final file = File(path);
+      // Rewrite the WAV header now that we know the final PCM size.
+      final wav = _wavFile;
+      if (wav != null) {
+        try {
+          await wav.setPosition(0);
+          await wav.writeFrom(_buildWavHeader(byteCountSnapshot));
+          await wav.close();
+        } catch (e) {
+          debugPrint('AudioRecordingService: WAV finalize error: $e');
+        }
+        _wavFile = null;
+      }
+
+      await _pcmController?.close();
+      _pcmController = null;
+      _currentFilePath = null;
+
+      if (pathSnapshot == null) return null;
+      final file = File(pathSnapshot);
       if (!await file.exists()) {
-        debugPrint('AudioRecordingService: Recording file does not exist');
-        _currentFilePath = null;
+        debugPrint('AudioRecordingService: WAV file missing after stop');
         return null;
       }
 
       final fileSize = await file.length();
-      if (fileSize < 100) {
-        debugPrint('AudioRecordingService: Recording file too small ($fileSize bytes), deleting');
-        await file.delete();
-        _currentFilePath = null;
+      // Header alone is 44 bytes — anything below ~5 KB is unusable audio.
+      if (byteCountSnapshot == 0 || fileSize < _wavHeaderSize + 1000) {
+        debugPrint(
+          'AudioRecordingService: Recording too small ($fileSize bytes), deleting',
+        );
+        try {
+          await file.delete();
+        } catch (_) {}
         return null;
       }
 
-      debugPrint('AudioRecordingService: Recording stopped → $path ($fileSize bytes)');
-      final result = _currentFilePath;
-      _currentFilePath = null;
-      return result;
+      debugPrint(
+        'AudioRecordingService: Recording stopped → $pathSnapshot ($fileSize bytes, $byteCountSnapshot pcm)',
+      );
+      return pathSnapshot;
     } catch (e) {
       debugPrint('AudioRecordingService: Failed to stop recording: $e');
-      _isRecording = false;
-      _currentFilePath = null;
+      await _cleanupOnFailure();
       return null;
     }
+  }
+
+  Future<void> _cleanupOnFailure() async {
+    _isRecording = false;
+    await _recorderSubscription?.cancel();
+    _recorderSubscription = null;
+    await _pcmController?.close();
+    _pcmController = null;
+    try {
+      await _wavFile?.close();
+    } catch (_) {}
+    _wavFile = null;
+    _currentFilePath = null;
+    _pcmByteCount = 0;
+  }
+
+  /// Build a 44-byte WAV/PCM header. [dataSize] is the PCM payload byte count.
+  static Uint8List _buildWavHeader(int dataSize) {
+    const byteRate = _sampleRate * _channels * _bitsPerSample ~/ 8;
+    const blockAlign = _channels * _bitsPerSample ~/ 8;
+    final riffSize = 36 + dataSize;
+
+    final header = ByteData(44);
+    // "RIFF"
+    header.setUint8(0, 0x52);
+    header.setUint8(1, 0x49);
+    header.setUint8(2, 0x46);
+    header.setUint8(3, 0x46);
+    header.setUint32(4, riffSize, Endian.little);
+    // "WAVE"
+    header.setUint8(8, 0x57);
+    header.setUint8(9, 0x41);
+    header.setUint8(10, 0x56);
+    header.setUint8(11, 0x45);
+    // "fmt "
+    header.setUint8(12, 0x66);
+    header.setUint8(13, 0x6D);
+    header.setUint8(14, 0x74);
+    header.setUint8(15, 0x20);
+    header.setUint32(16, 16, Endian.little); // fmt chunk size (PCM)
+    header.setUint16(20, 1, Endian.little); // audio format = PCM
+    header.setUint16(22, _channels, Endian.little);
+    header.setUint32(24, _sampleRate, Endian.little);
+    header.setUint32(28, byteRate, Endian.little);
+    header.setUint16(32, blockAlign, Endian.little);
+    header.setUint16(34, _bitsPerSample, Endian.little);
+    // "data"
+    header.setUint8(36, 0x64);
+    header.setUint8(37, 0x61);
+    header.setUint8(38, 0x74);
+    header.setUint8(39, 0x61);
+    header.setUint32(40, dataSize, Endian.little);
+
+    return header.buffer.asUint8List();
   }
 
   /// Delete a recording file.
@@ -157,9 +291,18 @@ class AudioRecordingService {
   }
 
   void dispose() {
+    _isRecording = false;
+    _recorderSubscription?.cancel();
+    _recorderSubscription = null;
+    _pcmController?.close();
+    _pcmController = null;
+    try {
+      _wavFile?.close();
+    } catch (_) {}
+    _wavFile = null;
     _recorder?.dispose();
     _recorder = null;
-    _isRecording = false;
     _currentFilePath = null;
+    _pcmByteCount = 0;
   }
 }

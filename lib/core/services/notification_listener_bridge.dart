@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../features/apk_protection/data/models/apk_notification_event.dart';
 
-/// Dart-side wrapper around `uz.aisurface.firiblock/apk_notifications` MethodChannel.
+/// Dart-side wrapper around `uz.aisurface.aimuhofiz/apk_notifications` MethodChannel.
 ///
 /// Native -> Dart:
 ///   - `onNotification(map)` — a messenger notification posted.
@@ -17,7 +17,7 @@ import '../../features/apk_protection/data/models/apk_notification_event.dart';
 ///   - `openNotificationListenerSettings()` — deep-link to system settings.
 class NotificationListenerBridge {
   static const _channel =
-      MethodChannel('uz.aisurface.firiblock/apk_notifications');
+      MethodChannel('uz.aisurface.aimuhofiz/apk_notifications');
 
   static final NotificationListenerBridge _instance =
       NotificationListenerBridge._internal();

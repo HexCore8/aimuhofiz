@@ -90,7 +90,7 @@ class FraudAlertWidget extends StatelessWidget {
                           keyword,
                           style: const TextStyle(fontSize: 12),
                         ),
-                        backgroundColor: Colors.white.withOpacity(0.3),
+                        backgroundColor: Colors.white.withValues(alpha:0.3),
                         padding: EdgeInsets.zero,
                       )))
                   .toList(),

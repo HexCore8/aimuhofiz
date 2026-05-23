@@ -98,10 +98,10 @@ class OngoingThreatPage extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: _getRiskColor(threatData.riskLevel).withOpacity(0.1),
+                      color: _getRiskColor(threatData.riskLevel).withValues(alpha:0.1),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
-                        color: _getRiskColor(threatData.riskLevel).withOpacity(0.3),
+                        color: _getRiskColor(threatData.riskLevel).withValues(alpha:0.3),
                       ),
                     ),
                     child: Row(
@@ -175,10 +175,10 @@ class OngoingThreatPage extends StatelessWidget {
                               return Chip(
                                 label: Text(keyword),
                                 backgroundColor: _getRiskColor(threatData.riskLevel)
-                                    .withOpacity(0.1),
+                                    .withValues(alpha:0.1),
                                 side: BorderSide(
                                   color: _getRiskColor(threatData.riskLevel)
-                                      .withOpacity(0.3),
+                                      .withValues(alpha:0.3),
                                 ),
                               );
                             }).toList(),

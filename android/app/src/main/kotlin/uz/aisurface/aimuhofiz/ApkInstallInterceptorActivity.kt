@@ -1,4 +1,4 @@
-package uz.aisurface.firiblock
+package uz.aisurface.aimuhofiz
 
 import android.os.Bundle
 import android.util.Log
@@ -28,7 +28,7 @@ import kotlin.concurrent.thread
 class ApkInstallInterceptorActivity : FlutterActivity() {
     companion object {
         private const val TAG = "ApkInterceptor"
-        private const val CHANNEL = "uz.aisurface.firiblock/apk_intercept"
+        private const val CHANNEL = "uz.aisurface.aimuhofiz/apk_intercept"
     }
 
     private var methodChannel: MethodChannel? = null

@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const _channelName = 'uz.aisurface.firiblock/apk_intercept';
+const _channelName = 'uz.aisurface.aimuhofiz/apk_intercept';
 
 ApkInstallPayload _payload({String filename = 'fresh.apk'}) {
   return ApkInstallPayload.fromMap({

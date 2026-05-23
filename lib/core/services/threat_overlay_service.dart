@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart' as overlay;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import '../services/fraud_detector.dart';
@@ -50,10 +51,10 @@ class ThreatOverlayService {
         final payload = jsonDecode(response.payload!);
         if (payload['type'] == 'fraud_alert') {
           // The threat data is already stored, so the main app will pick it up
-          print('Notification tapped - fraud alert');
+          debugPrint('Notification tapped - fraud alert');
         }
       } catch (e) {
-        print('Error parsing notification payload: $e');
+        debugPrint('Error parsing notification payload: $e');
       }
     }
   }
@@ -63,9 +64,9 @@ class ThreatOverlayService {
     required FraudResult fraudResult,
     required String phoneNumber,
   }) async {
-    print('ThreatOverlayService.showThreatOverlay called');
-    print('  - Score: ${fraudResult.score}');
-    print('  - Phone: $phoneNumber');
+    debugPrint('ThreatOverlayService.showThreatOverlay called');
+    debugPrint('  - Score: ${fraudResult.score}');
+    debugPrint('  - Phone: $phoneNumber');
 
     _currentThreat = fraudResult;
     _currentPhoneNumber = phoneNumber;
@@ -80,7 +81,7 @@ class ThreatOverlayService {
       await _showNotification(fraudResult, phoneNumber);
     }
 
-    print('ThreatOverlayService.showThreatOverlay complete');
+    debugPrint('ThreatOverlayService.showThreatOverlay complete');
   }
 
   /// Update an already-visible overlay with new fraud data (no close/reopen)
@@ -108,7 +109,7 @@ class ThreatOverlayService {
       try {
         await overlay.FlutterOverlayWindow.shareData(data);
       } catch (e) {
-        print('Error sending data to overlay: $e');
+        debugPrint('Error sending data to overlay: $e');
       }
     }
   }
@@ -131,31 +132,31 @@ class ThreatOverlayService {
   static Future<void> _showSystemOverlay(FraudResult fraudResult) async {
     if (!Platform.isAndroid) return;
     try {
-      print('_showSystemOverlay: Checking permission...');
+      debugPrint('_showSystemOverlay: Checking permission...');
 
       // Check if overlay permission is granted - DO NOT request during call
       final hasPermission = await overlay.FlutterOverlayWindow.isPermissionGranted();
-      print('_showSystemOverlay: Permission granted = $hasPermission');
+      debugPrint('_showSystemOverlay: Permission granted = $hasPermission');
 
       if (!hasPermission) {
         // DO NOT request permission during a call - just use notification fallback
-        print('_showSystemOverlay: Permission not granted, using notification fallback');
+        debugPrint('_showSystemOverlay: Permission not granted, using notification fallback');
         return;
       }
 
       // Close any existing overlay first
       if (_isOverlayActive) {
-        print('_showSystemOverlay: Closing existing overlay...');
+        debugPrint('_showSystemOverlay: Closing existing overlay...');
         try {
           await overlay.FlutterOverlayWindow.closeOverlay();
         } catch (e) {
-          print('_showSystemOverlay: Error closing existing overlay: $e');
+          debugPrint('_showSystemOverlay: Error closing existing overlay: $e');
         }
         _isOverlayActive = false;
         await Future.delayed(const Duration(milliseconds: 200));
       }
 
-      print('_showSystemOverlay: Showing new overlay...');
+      debugPrint('_showSystemOverlay: Showing new overlay...');
 
       // Show overlay with responsive size — matchParent width (-1) and
       // wrapContent height (-2) so the overlay adapts to any screen size.
@@ -172,7 +173,7 @@ class ThreatOverlayService {
 
       _isOverlayActive = true;
       _isOverlayReady = false;
-      print('_showSystemOverlay: Overlay shown, waiting for widget to mount...');
+      debugPrint('_showSystemOverlay: Overlay shown, waiting for widget to mount...');
 
       // Wait for overlay widget to mount and register its listener
       await Future.delayed(const Duration(milliseconds: 600));
@@ -183,14 +184,14 @@ class ThreatOverlayService {
         try {
           await overlay.FlutterOverlayWindow.shareData(_pendingShareData!);
         } catch (e) {
-          print('_showSystemOverlay: Error flushing pending data: $e');
+          debugPrint('_showSystemOverlay: Error flushing pending data: $e');
         }
         _pendingShareData = null;
       }
 
-      print('_showSystemOverlay: Overlay ready!');
+      debugPrint('_showSystemOverlay: Overlay ready!');
     } catch (e) {
-      print('_showSystemOverlay: Error showing overlay: $e');
+      debugPrint('_showSystemOverlay: Error showing overlay: $e');
       _isOverlayActive = false;
       _isOverlayReady = false;
       // Fallback to notification if overlay fails
@@ -245,7 +246,7 @@ class ThreatOverlayService {
       try {
         await overlay.FlutterOverlayWindow.closeOverlay();
       } catch (e) {
-        print('Error hiding threat overlay: $e');
+        debugPrint('Error hiding threat overlay: $e');
       }
     }
     _isOverlayActive = false;

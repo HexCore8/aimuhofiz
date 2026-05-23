@@ -8,11 +8,11 @@ import 'package:flutter/services.dart';
 /// and reporting VoIP calls to the system.
 class TelecomBridgeService {
   static const _telecomChannel =
-      MethodChannel('uz.aisurface.firiblock/telecom');
+      MethodChannel('uz.aisurface.aimuhofiz/telecom');
   static const _dialerChannel =
-      MethodChannel('uz.aisurface.firiblock/dialer');
+      MethodChannel('uz.aisurface.aimuhofiz/dialer');
   static const _inCallChannel =
-      MethodChannel('uz.aisurface.firiblock/incall');
+      MethodChannel('uz.aisurface.aimuhofiz/incall');
 
   static Function(String number)? _onDialRequest;
   static Function(String number, String direction)? _onNativeCallAdded;

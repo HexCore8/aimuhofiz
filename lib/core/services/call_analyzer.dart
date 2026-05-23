@@ -15,6 +15,12 @@ class CallAnalyzer {
   bool _isSpeechAvailable = false;
   String _resolvedLocale = 'uz_UZ';
 
+  // Session counter — incremented on every start/stop so stale delayed
+  // callbacks (auto-restart after `done`/`notListening` or error) can detect
+  // they were scheduled in a prior session and bail out instead of doubling
+  // up the speech listener.
+  int _sessionId = 0;
+
   // Preferred locales in priority order: Uzbek, Russian, English
   static const _preferredLocales = ['uz_UZ', 'ru_RU', 'en_US'];
 
@@ -98,15 +104,11 @@ class CallAnalyzer {
     debugPrint('CallAnalyzer: Speech status: $status');
     if (status == 'done' || status == 'notListening') {
       _isSpeechActive = false;
-      if (_shouldKeepListening) {
-        // Auto-restart after a short delay
-        Future.delayed(const Duration(milliseconds: 300), () {
-          if (_shouldKeepListening) {
-            debugPrint('CallAnalyzer: Auto-restarting speech recognition...');
-            _startSpeechListener();
-          }
-        });
-      }
+      if (!_shouldKeepListening) return;
+      _scheduleRestart(
+        delay: const Duration(milliseconds: 300),
+        reason: 'status=$status',
+      );
     }
   }
 
@@ -114,15 +116,26 @@ class CallAnalyzer {
   void _onSpeechError(dynamic error) {
     debugPrint('CallAnalyzer: Speech error: $error');
     _isSpeechActive = false;
-    if (_shouldKeepListening) {
-      // Restart after a longer delay on error
-      Future.delayed(const Duration(seconds: 1), () {
-        if (_shouldKeepListening) {
-          debugPrint('CallAnalyzer: Restarting after error...');
-          _startSpeechListener();
-        }
-      });
-    }
+    if (!_shouldKeepListening) return;
+    _scheduleRestart(
+      delay: const Duration(seconds: 1),
+      reason: 'error=$error',
+    );
+  }
+
+  /// Schedule an auto-restart of the speech listener tagged with the current
+  /// session id, so a stop-then-start cycle invalidates pending restarts.
+  void _scheduleRestart({required Duration delay, required String reason}) {
+    final scheduledFor = _sessionId;
+    Future.delayed(delay, () {
+      if (!_shouldKeepListening) return;
+      if (scheduledFor != _sessionId) {
+        debugPrint('CallAnalyzer: Ignoring stale restart ($reason, session=$scheduledFor)');
+        return;
+      }
+      debugPrint('CallAnalyzer: Auto-restart ($reason)');
+      _startSpeechListener();
+    });
   }
 
   /// Start listening during a call
@@ -141,6 +154,7 @@ class CallAnalyzer {
       return;
     }
 
+    _sessionId++;
     _isListening = true;
     _shouldKeepListening = true;
     _accumulatedText = '';
@@ -165,9 +179,11 @@ class CallAnalyzer {
           }
         },
         localeId: _resolvedLocale,
-        listenMode: ListenMode.dictation,
-        partialResults: true,
-        cancelOnError: false,
+        listenOptions: SpeechListenOptions(
+          listenMode: ListenMode.dictation,
+          partialResults: true,
+          cancelOnError: false,
+        ),
         listenFor: const Duration(seconds: 30),
         pauseFor: const Duration(seconds: 5),
       );
@@ -220,6 +236,7 @@ class CallAnalyzer {
   /// Stop listening
   void stopListening() {
     _shouldKeepListening = false;
+    _sessionId++; // Invalidate any pending restart callbacks.
     if (_isListening) {
       _speech.stop();
       _isListening = false;
@@ -252,4 +269,3 @@ class CallAnalyzer {
     _isInitialized = false;
   }
 }
-

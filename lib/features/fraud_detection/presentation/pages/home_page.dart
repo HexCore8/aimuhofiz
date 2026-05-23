@@ -8,6 +8,8 @@ import '../../domain/entities/detection.dart';
 import '../data/sample_threat_data.dart';
 import 'package:fl_chart/fl_chart.dart';
 import '../../../../core/services/call_monitoring_service.dart';
+import '../../../demo/presentation/bloc/demo_fraud_bloc.dart';
+import '../../../demo/presentation/pages/demo_fraud_page.dart';
 
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
@@ -81,7 +83,7 @@ class HomePage extends StatelessWidget {
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => _showDebugMenu(context),
-        backgroundColor: Colors.blue.withOpacity(0.5),
+        backgroundColor: Colors.blue.withValues(alpha:0.5),
         child: const Icon(Icons.bug_report),
       ),
     );
@@ -214,8 +216,12 @@ class HomePageContent extends StatelessWidget {
 
               // AI Protection Card
               _buildAIProtectionCard(context),
+              const SizedBox(height: 16),
+
+              // Demo entry tile
+              _buildDemoTile(context),
               const SizedBox(height: 24),
-              
+
               // Recent Threats Blocked
               _buildRecentThreatsSection(context, detections),
             ],
@@ -280,7 +286,7 @@ class HomePageContent extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.15),
+              color: Colors.white.withValues(alpha:0.15),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
@@ -313,6 +319,74 @@ class HomePageContent extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildDemoTile(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => BlocProvider<DemoFraudBloc>(
+                create: (_) => sl<DemoFraudBloc>(),
+                child: const DemoFraudPage(),
+              ),
+            ),
+          );
+        },
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF131d2b),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF6B46C1), Color(0xFF3B82F6)],
+                  ),
+                ),
+                child: const Icon(Icons.play_circle_outline,
+                    color: Colors.white, size: 30),
+              ),
+              const SizedBox(width: 14),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Demo rejimi',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      "Mikrofon orqali firibgarlik aniqlashni sinab ko'ring",
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: Colors.white54),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -540,7 +614,7 @@ class HomePageContent extends StatelessWidget {
                   horizontalInterval: 4,
                   getDrawingHorizontalLine: (value) {
                     return FlLine(
-                      color: Colors.white.withOpacity(0.1),
+                      color: Colors.white.withValues(alpha:0.1),
                       strokeWidth: 1,
                     );
                   },
@@ -591,7 +665,7 @@ class HomePageContent extends StatelessWidget {
               TextButton(
                 onPressed: () {},
                 style: TextButton.styleFrom(
-                  backgroundColor: Colors.white.withOpacity(0.1),
+                  backgroundColor: Colors.white.withValues(alpha:0.1),
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 ),
                 child: const Text(
@@ -642,7 +716,7 @@ class HomePageContent extends StatelessWidget {
                 'Yaqinda hech qanday xavf bloklanmadi',
                 style: TextStyle(
                   fontSize: 14,
-                  color: Colors.white.withOpacity(0.6),
+                  color: Colors.white.withValues(alpha:0.6),
                 ),
               ),
             ),
@@ -660,7 +734,7 @@ class HomePageContent extends StatelessWidget {
     // Map risk level to threat type name
     String threatName = detection.reason;
     if (threatName.length > 20) {
-      threatName = threatName.substring(0, 20) + '...';
+      threatName = '${threatName.substring(0, 20)}...';
     }
     
     // Determine severity color
@@ -687,7 +761,7 @@ class HomePageContent extends StatelessWidget {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: const Color(0xFFD32F2F).withOpacity(0.2),
+              color: const Color(0xFFD32F2F).withValues(alpha:0.2),
               borderRadius: BorderRadius.circular(8),
             ),
             child: const Icon(

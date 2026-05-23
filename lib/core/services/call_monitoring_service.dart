@@ -20,6 +20,23 @@ typedef FraudDetectedCallback = void Function(FraudResult result);
 /// Callback for server stream results — used by CallBloc to show server risk.
 typedef ServerStreamCallback = void Function(ServerStreamResult result);
 
+/// Snapshot of the monitoring session at stop time. Useful for the demo
+/// page which needs the final result + recording path after the
+/// service has reset its internal state.
+class MonitoringSessionSummary {
+  final FraudResult? lastFraudResult;
+  final String? audioFilePath;
+  final int durationSeconds;
+  final String transcript;
+
+  const MonitoringSessionSummary({
+    required this.lastFraudResult,
+    required this.audioFilePath,
+    required this.durationSeconds,
+    required this.transcript,
+  });
+}
+
 /// Service that monitors phone calls and triggers fraud detection.
 /// In VoIP mode: called by SipService events, updates CallBloc via callback.
 /// In fallback mode: uses overlay for fraud display.
@@ -39,11 +56,14 @@ class CallMonitoringService {
   String? _currentPhoneNumber;
   bool _isMonitoring = false;
   bool _hasAutoEndedCall = false;
+  Future<void>? _autoEndFuture;
   FraudResult? _lastFraudResult;
   DateTime? _callStartTime;
   String? _recordingFilePath;
   String _callDirection = 'outgoing';
   String? _contactName;
+  String _callType = 'voip';
+  bool _enableSipAutoEnd = true;
 
   /// External callback for fraud results (set by CallBloc).
   FraudDetectedCallback? onFraudDetected;
@@ -71,11 +91,20 @@ class CallMonitoringService {
     debugPrint('CallMonitoringService: Initialization complete');
   }
 
-  /// Start monitoring a phone call (VoIP or Simulated)
+  /// Start monitoring a phone call (VoIP, Simulated, or Demo).
+  ///
+  /// [callType] is recorded in the history row ("voip" by default). Pass
+  /// "demo" for the in-app demo so the row can be distinguished later.
+  ///
+  /// [enableSipAutoEnd] controls whether reaching a fraud score >= 95
+  /// triggers a SIP hang-up. Real VoIP calls keep this true (default);
+  /// demo sessions pass false to avoid invoking SIP machinery.
   Future<void> startMonitoringCall(
     String phoneNumber, {
     String direction = 'outgoing',
     String? contactName,
+    String callType = 'voip',
+    bool enableSipAutoEnd = true,
   }) async {
     debugPrint('===== START MONITORING CALL =====');
     debugPrint('Phone number: $phoneNumber');
@@ -89,75 +118,101 @@ class CallMonitoringService {
     _currentPhoneNumber = phoneNumber;
     _isMonitoring = true;
     _hasAutoEndedCall = false;
+    _autoEndFuture = null;
     _lastFraudResult = null;
     _callStartTime = DateTime.now();
     _recordingFilePath = null;
     _callDirection = direction;
     _contactName = contactName;
-    debugPrint('Started monitoring call for: $phoneNumber');
+    _callType = callType;
+    _enableSipAutoEnd = enableSipAutoEnd;
+    debugPrint('Started monitoring call for: $phoneNumber (type=$callType, sipAutoEnd=$enableSipAutoEnd)');
 
-    // Start audio recording
-    final recordingPath = await _audioRecorder.startRecording(phoneNumber);
-    if (recordingPath != null) {
-      _recordingFilePath = recordingPath;
-      debugPrint('Recording started: $recordingPath');
-    } else {
-      debugPrint('WARNING: Audio recording could not be started');
-    }
+    try {
+      // Start audio recording first — its PCM stream is the source feeding
+      // the WebSocket pipeline. We deliberately do not open a second recorder
+      // for WS streaming; sharing one PCM source avoids the silent-failure
+      // mode on Android where two parallel AudioRecorders fight for the mic.
+      final recordingPath = await _audioRecorder.startRecording(phoneNumber);
+      if (recordingPath != null) {
+        _recordingFilePath = recordingPath;
+        debugPrint('Recording started: $recordingPath');
+      } else {
+        debugPrint('WARNING: Audio recording could not be started');
+      }
 
-    // Show overlay as fallback (when not using in-call UI)
-    if (useOverlay) {
-      await _showInitialOverlay(phoneNumber);
-    }
+      // Show overlay as fallback (when not using in-call UI)
+      if (useOverlay) {
+        await _showInitialOverlay(phoneNumber);
+      }
 
-    // Start server-side real-time streaming (non-fatal if it fails)
-    _startWebSocketStreaming();
+      // Start server-side real-time streaming, fed from the recorder's PCM
+      // broadcast (only when we actually have audio). Non-fatal if it fails.
+      if (recordingPath != null) {
+        _startWebSocketStreaming(_audioRecorder.pcmStream);
+      } else {
+        debugPrint('Skipping WS streaming — no PCM source available');
+      }
 
-    // Warn user if microphone / speech recognition is not available
-    if (!_callAnalyzer.isSpeechAvailable) {
-      debugPrint('WARNING: Speech recognition not available — audio analysis disabled');
-      final warningResult = FraudResult(
-        score: 0,
-        mlScore: 0,
-        isFraud: false,
-        riskLevel: 'SAFE',
-        keywordsFound: {},
-        totalKeywords: 0,
-        warningMessage: "Mikrofon ruxsati berilmagan! Ovozli tahlil ishlamaydi.",
+      // Warn user if microphone / speech recognition is not available
+      if (!_callAnalyzer.isSpeechAvailable) {
+        debugPrint('WARNING: Speech recognition not available — audio analysis disabled');
+        final warningResult = FraudResult(
+          score: 0,
+          mlScore: 0,
+          isFraud: false,
+          riskLevel: 'SAFE',
+          keywordsFound: {},
+          totalKeywords: 0,
+          warningMessage: "Mikrofon ruxsati berilmagan! Ovozli tahlil ishlamaydi.",
+        );
+        _notifyFraudResult(warningResult, phoneNumber);
+      }
+
+      // Start analytics (with or without audio)
+      await _callAnalyzer.startListening(
+        onFraudDetected: (FraudResult fraudResult) async {
+          if (!_isMonitoring) return;
+          debugPrint('Fraud Analysis: Score: ${fraudResult.score}');
+
+          // Track the highest fraud result for saving to history
+          if (_lastFraudResult == null ||
+              fraudResult.score > _lastFraudResult!.score) {
+            _lastFraudResult = fraudResult;
+          }
+
+          // Notify listeners (CallBloc or overlay)
+          _notifyFraudResult(fraudResult, phoneNumber);
+
+          // Play sound alert based on threat score
+          if (fraudResult.score >= 30) {
+            await _soundService.playFraudAlert(fraudResult.score);
+          }
+
+          // Auto-end call if score reaches 95%
+          if (fraudResult.score >= 95) {
+            await _maybeAutoEndCall(fraudResult);
+          }
+        },
+        onTextRecognized: (String text) {
+          debugPrint('Recognized text: $text');
+        },
+        phoneNumber: phoneNumber,
       );
-      _notifyFraudResult(warningResult, phoneNumber);
+    } catch (e, st) {
+      debugPrint('CallMonitoringService: startMonitoringCall failed: $e\n$st');
+      // Best-effort cleanup so the next call can start cleanly.
+      try {
+        await _audioRecorder.stopRecording();
+      } catch (_) {}
+      try {
+        await _stopWebSocketStreaming();
+      } catch (_) {}
+      _callAnalyzer.stopListening();
+      _isMonitoring = false;
+      _currentPhoneNumber = null;
+      rethrow;
     }
-
-    // Start analytics (with or without audio)
-    await _callAnalyzer.startListening(
-      onFraudDetected: (FraudResult fraudResult) async {
-        debugPrint('Fraud Analysis: Score: ${fraudResult.score}');
-
-        // Track the highest fraud result for saving to history
-        if (_lastFraudResult == null || fraudResult.score > _lastFraudResult!.score) {
-          _lastFraudResult = fraudResult;
-        }
-
-        // Notify listeners (CallBloc or overlay)
-        _notifyFraudResult(fraudResult, phoneNumber);
-
-        // Play sound alert based on threat score
-        if (fraudResult.score >= 30) {
-          await _soundService.playFraudAlert(fraudResult.score);
-        }
-
-        // Auto-end call if score reaches 95%
-        if (fraudResult.score >= 95 && !_hasAutoEndedCall) {
-          _hasAutoEndedCall = true;
-          debugPrint('DANGER! Auto-ending call due to high fraud score: ${fraudResult.score}');
-          await _autoEndCall(fraudResult);
-        }
-      },
-      onTextRecognized: (String text) {
-        debugPrint('Recognized text: $text');
-      },
-      phoneNumber: phoneNumber,
-    );
   }
 
   /// Notify fraud result to CallBloc callback and/or overlay.
@@ -201,10 +256,10 @@ class CallMonitoringService {
 
   /// Start WebSocket streaming for server-side real-time analysis.
   /// Non-fatal: if it fails, local pipeline continues unaffected.
-  void _startWebSocketStreaming() {
+  void _startWebSocketStreaming(Stream<List<int>> pcmStream) {
     _lastServerRiskScore = 0;
     try {
-      _wsService.startStreaming();
+      _wsService.startStreaming(pcmStream: pcmStream);
       _wsResultSubscription = _wsService.resultStream.listen(
         _onServerStreamResult,
         onError: (e) {
@@ -234,32 +289,33 @@ class CallMonitoringService {
       _callAnalyzer.processText(result.partialTranscription!);
     }
 
-    // Handle server-initiated call termination
-    if (result.shouldTerminate && !_hasAutoEndedCall) {
-      _hasAutoEndedCall = true;
-      debugPrint('Server requested call termination (risk=${result.currentRiskScore})');
-      _autoEndCall(FraudResult(
+    // Handle server-initiated call termination.
+    if (result.shouldTerminate) {
+      debugPrint(
+        'Server requested call termination (risk=${result.currentRiskScore})',
+      );
+      _maybeAutoEndCall(FraudResult(
         score: result.currentRiskScore,
         mlScore: 0,
         isFraud: true,
         riskLevel: result.riskLevel.toUpperCase(),
         keywordsFound: {},
         totalKeywords: 0,
-        warningMessage: "XAVFLI! Server tahlili asosida qo'ng'iroq tugatilmoqda!",
+        warningMessage:
+            "XAVFLI! Server tahlili asosida qo'ng'iroq tugatilmoqda!",
       ));
+      return;
     }
 
-    // If server score is higher than local, re-notify with merged score
+    // If server score is higher than local, re-notify with merged score.
     if (_lastFraudResult != null &&
         result.currentRiskScore > _lastFraudResult!.score) {
       final merged = _mergeWithServerScore(_lastFraudResult!);
       onFraudDetected?.call(merged);
 
       // Check auto-end threshold with merged score
-      if (merged.score >= 95 && !_hasAutoEndedCall) {
-        _hasAutoEndedCall = true;
-        debugPrint('DANGER! Auto-ending call due to merged server score: ${merged.score}');
-        _autoEndCall(merged);
+      if (merged.score >= 95) {
+        _maybeAutoEndCall(merged);
       }
     }
   }
@@ -303,6 +359,23 @@ class CallMonitoringService {
     );
   }
 
+  /// Single-entry auto-end path: collapses concurrent callers (local fraud
+  /// callback + server termination + merged-score path) into one future so
+  /// we never invoke `SipService().hangUp()` twice or race the manual
+  /// hang-up that may already be in flight.
+  Future<void> _maybeAutoEndCall(FraudResult result) {
+    if (_hasAutoEndedCall || _autoEndFuture != null) {
+      return _autoEndFuture ?? Future.value();
+    }
+    _hasAutoEndedCall = true;
+    final future = _autoEndCall(result);
+    _autoEndFuture = future;
+    future.whenComplete(() {
+      if (identical(_autoEndFuture, future)) _autoEndFuture = null;
+    });
+    return future;
+  }
+
   /// Auto-end call when fraud score reaches 95%
   Future<void> _autoEndCall(FraudResult fraudResult) async {
     // Play danger alert
@@ -321,12 +394,23 @@ class CallMonitoringService {
 
     _notifyFraudResult(warningResult, _currentPhoneNumber ?? 'Unknown');
 
-    // Wait a moment for user to see the warning
+    // Wait a moment for user to see the warning.
     await Future.delayed(const Duration(seconds: 2));
 
-    // End the call via SIP
-    SipService().hangUp();
-    debugPrint('Call auto-ended via SIP');
+    // Bail out if monitoring was stopped (manual hang-up) during the wait —
+    // otherwise we would hang up whatever call happens to be active next.
+    if (!_isMonitoring) {
+      debugPrint('Auto-end aborted: monitoring stopped during 2s wait');
+      return;
+    }
+
+    if (_enableSipAutoEnd) {
+      // End the call via SIP
+      SipService().hangUp();
+      debugPrint('Call auto-ended via SIP');
+    } else {
+      debugPrint('SIP auto-end disabled (demo mode) — skipping hangUp');
+    }
   }
 
   /// Simulate incoming call for testing
@@ -343,9 +427,31 @@ class CallMonitoringService {
     }
   }
 
-  /// Stop monitoring the current call and save detection to history
-  Future<void> stopMonitoringCall() async {
-    if (!_isMonitoring) return;
+  /// Stop monitoring the current call and save detection to history.
+  ///
+  /// Returns a [MonitoringSessionSummary] snapshot so callers (like the demo
+  /// page) can present the final result after the service has reset its
+  /// own state. Returns an empty snapshot if no session was active.
+  Future<MonitoringSessionSummary> stopMonitoringCall() async {
+    if (!_isMonitoring) {
+      return const MonitoringSessionSummary(
+        lastFraudResult: null,
+        audioFilePath: null,
+        durationSeconds: 0,
+        transcript: '',
+      );
+    }
+
+    // Capture snapshot fields BEFORE any cleanup runs — otherwise a mid-
+    // cleanup throw leaves the summary empty even though we have a valid
+    // result. The audio path is patched up below once the recorder reports
+    // its finalized file.
+    final transcriptSnapshot = _callAnalyzer.accumulatedText;
+    FraudResult? snapshotResult = _lastFraudResult;
+    String? snapshotAudioPath = _recordingFilePath;
+    final int snapshotDuration = _callStartTime != null
+        ? DateTime.now().difference(_callStartTime!).inSeconds
+        : 0;
 
     try {
       _callAnalyzer.stopListening();
@@ -358,15 +464,18 @@ class CallMonitoringService {
         await ThreatOverlayService.hideThreatOverlay();
       }
 
-      // Stop audio recording
+      // Stop audio recording and prefer the finalized file path.
       final recordingPath = await _audioRecorder.stopRecording();
       if (recordingPath != null) {
+        snapshotAudioPath = recordingPath;
         _recordingFilePath = recordingPath;
-        debugPrint('Recording saved: $recordingPath');
       }
 
       // Save the call detection to database for history
       await _saveDetectionToHistory();
+
+      // _saveDetectionToHistory might have refined _lastFraudResult — but we
+      // captured the snapshot already; nothing else to do here.
     } catch (e) {
       debugPrint('Error during stopMonitoringCall: $e');
     } finally {
@@ -374,16 +483,26 @@ class CallMonitoringService {
       _isMonitoring = false;
       _currentPhoneNumber = null;
       _hasAutoEndedCall = false;
+      _autoEndFuture = null;
       _lastFraudResult = null;
       _callStartTime = null;
       _recordingFilePath = null;
       _callDirection = 'outgoing';
       _contactName = null;
+      _callType = 'voip';
+      _enableSipAutoEnd = true;
       _lastServerRiskScore = 0;
       onFraudDetected = null;
       onServerStreamResult = null;
       debugPrint('Stopped monitoring call');
     }
+
+    return MonitoringSessionSummary(
+      lastFraudResult: snapshotResult,
+      audioFilePath: snapshotAudioPath,
+      durationSeconds: snapshotDuration,
+      transcript: transcriptSnapshot,
+    );
   }
 
   /// Persist the detection result to the local database
@@ -415,7 +534,7 @@ class CallMonitoringService {
           audioFilePath: Value(audioPath),
           durationSeconds: Value(durationSeconds),
           callDirection: Value(_callDirection),
-          callType: const Value('voip'),
+          callType: Value(_callType),
           contactName: Value(_contactName),
           wasAnswered: Value(durationSeconds > 0),
         ),
@@ -490,6 +609,17 @@ class CallMonitoringService {
 
   /// Get current phone number being monitored
   String? get currentPhoneNumber => _currentPhoneNumber;
+
+  /// Live transcript accumulated by the local analyzer during the session.
+  /// Empty string when no session is active.
+  String get currentTranscript => _callAnalyzer.accumulatedText;
+
+  /// Whether the local speech recognizer is actively capturing audio.
+  bool get isSpeechActive => _callAnalyzer.isSpeechActive;
+
+  /// Whether the local speech recognizer is available (mic permission +
+  /// recognizer engine present).
+  bool get isSpeechAvailable => _callAnalyzer.isSpeechAvailable;
 
   /// Dispose resources
   void dispose() {

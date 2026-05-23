@@ -47,7 +47,7 @@ class _ThreatOverlayWidgetState extends State<ThreatOverlayWidget>
             });
           }
         } catch (e) {
-          print('Error parsing overlay data: $e');
+          debugPrint('Error parsing overlay data: $e');
         }
       }
     });
@@ -150,7 +150,7 @@ class _ThreatOverlayWidgetState extends State<ThreatOverlayWidget>
               ),
               boxShadow: [
                 BoxShadow(
-                  color: riskColor.withOpacity(0.4),
+                  color: riskColor.withValues(alpha:0.4),
                   blurRadius: 12,
                   spreadRadius: 1,
                 ),
@@ -168,7 +168,7 @@ class _ThreatOverlayWidgetState extends State<ThreatOverlayWidget>
                       Container(
                         padding: const EdgeInsets.all(5),
                         decoration: BoxDecoration(
-                          color: riskColor.withOpacity(0.2),
+                          color: riskColor.withValues(alpha:0.2),
                           borderRadius: BorderRadius.circular(7),
                         ),
                         child: Icon(icon, color: riskColor, size: 18),
@@ -207,7 +207,7 @@ class _ThreatOverlayWidgetState extends State<ThreatOverlayWidget>
                         child: Container(
                           padding: const EdgeInsets.all(4),
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.1),
+                            color: Colors.white.withValues(alpha:0.1),
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: const Icon(
@@ -271,7 +271,7 @@ class _ThreatOverlayWidgetState extends State<ThreatOverlayWidget>
                                 return Container(
                                   height: 6,
                                   decoration: BoxDecoration(
-                                    color: Colors.white.withOpacity(0.1),
+                                    color: Colors.white.withValues(alpha:0.1),
                                     borderRadius: BorderRadius.circular(4),
                                   ),
                                   child: Stack(
@@ -284,7 +284,7 @@ class _ThreatOverlayWidgetState extends State<ThreatOverlayWidget>
                                         decoration: BoxDecoration(
                                           gradient: LinearGradient(
                                             colors: [
-                                              riskColor.withOpacity(0.7),
+                                              riskColor.withValues(alpha:0.7),
                                               riskColor,
                                             ],
                                           ),
@@ -293,7 +293,7 @@ class _ThreatOverlayWidgetState extends State<ThreatOverlayWidget>
                                           boxShadow: [
                                             BoxShadow(
                                               color:
-                                                  riskColor.withOpacity(0.5),
+                                                  riskColor.withValues(alpha:0.5),
                                               blurRadius: 4,
                                             ),
                                           ],
@@ -317,7 +317,7 @@ class _ThreatOverlayWidgetState extends State<ThreatOverlayWidget>
                     child: Text(
                       'Bosib batafsil ko\'ring',
                       style: TextStyle(
-                        color: riskColor.withOpacity(0.7),
+                        color: riskColor.withValues(alpha:0.7),
                         fontSize: 8,
                         fontStyle: FontStyle.italic,
                       ),

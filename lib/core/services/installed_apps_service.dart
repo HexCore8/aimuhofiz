@@ -5,11 +5,11 @@ import 'package:flutter/services.dart';
 
 import '../../features/apk_protection/data/models/installed_app_info.dart';
 
-/// Dart-side wrapper for the native [uz.aisurface.firiblock/installed_apps] MethodChannel.
+/// Dart-side wrapper for the native [uz.aisurface.aimuhofiz/installed_apps] MethodChannel.
 ///
 /// All methods are Android-only — iOS calls return safe defaults (empty list, null icon).
 class InstalledAppsService {
-  static const _channel = MethodChannel('uz.aisurface.firiblock/installed_apps');
+  static const _channel = MethodChannel('uz.aisurface.aimuhofiz/installed_apps');
 
   static final InstalledAppsService _instance = InstalledAppsService._internal();
   factory InstalledAppsService() => _instance;

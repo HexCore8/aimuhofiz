@@ -7,8 +7,7 @@
   required for the privacy story we tell users during onboarding.
 -->
 <notification-listener
-    xmlns:android="http://schemas.android.com/apk/res/android"
-    android:settingsAction="android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS">
+    xmlns:android="http://schemas.android.com/apk/res/android">
     <package android:name="org.telegram.messenger" />
     <package android:name="org.telegram.messenger.web" />
     <package android:name="org.thunderdog.challegram" />

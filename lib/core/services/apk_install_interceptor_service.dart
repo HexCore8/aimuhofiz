@@ -5,14 +5,14 @@ import 'package:flutter/services.dart';
 
 import '../../features/apk_protection/data/models/apk_install_payload.dart';
 
-/// Wrapper around the `uz.aisurface.firiblock/apk_intercept` MethodChannel.
+/// Wrapper around the `uz.aisurface.aimuhofiz/apk_intercept` MethodChannel.
 ///
 /// Hosted by the dedicated [apkWarningMain] Dart entry point (its own Flutter
 /// engine inside [ApkInstallInterceptorActivity]). Dart pulls the payload from
 /// native via the `onWarningReady` push, and pushes the user's decision back
 /// via `proceedInstall` or `cancelInstall`.
 class ApkInstallInterceptorService {
-  static const _channel = MethodChannel('uz.aisurface.firiblock/apk_intercept');
+  static const _channel = MethodChannel('uz.aisurface.aimuhofiz/apk_intercept');
 
   ApkInstallInterceptorService({MethodChannel? channel})
       : _channelOverride = channel {

@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:record/record.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../config/api_config.dart';
@@ -59,12 +57,14 @@ class ServerStreamResult {
       'ServerStreamResult(chunk=$chunkId, risk=$currentRiskScore, level=$riskLevel, action=$action)';
 }
 
-/// Service that streams live microphone audio to the server via WebSocket
-/// for real-time server-side fraud detection, running in parallel with the
-/// local SpeechToText + FraudDetector pipeline.
+/// Service that streams an injected PCM audio stream to the server via
+/// WebSocket for real-time server-side fraud detection.
 ///
-/// Uses its own [AudioRecorder] instance so the existing file recording
-/// (AAC .m4a via [AudioRecordingService]) continues unaffected.
+/// The service does **not** open the microphone itself — the caller injects
+/// a PCM stream (typically from `AudioRecordingService.pcmStream`). This
+/// guarantees there is only ever a single `AudioRecorder` instance holding
+/// the device microphone, which is required because on most Android devices
+/// two parallel recorders silently produce empty audio.
 class WebSocketStreamingService {
   static const int _sampleRate = 16000;
   static const int _bytesPerSample = 2; // 16-bit PCM
@@ -74,9 +74,9 @@ class WebSocketStreamingService {
   static const int _maxRetries = 3;
 
   WebSocketChannel? _channel;
-  AudioRecorder? _audioRecorder;
   StreamSubscription<List<int>>? _audioSubscription;
   StreamSubscription? _wsSubscription;
+  Stream<List<int>>? _pcmStream;
 
   final _resultController = StreamController<ServerStreamResult>.broadcast();
   final List<int> _pcmBuffer = [];
@@ -91,38 +91,50 @@ class WebSocketStreamingService {
   /// Whether the service is currently streaming.
   bool get isStreaming => _isStreaming;
 
-  /// Start streaming microphone audio to the WebSocket endpoint.
-  Future<void> startStreaming() async {
+  /// Start streaming. [pcmStream] is the data source (typically
+  /// `AudioRecordingService.pcmStream`). If null, the WebSocket connection
+  /// is still opened but no audio is forwarded — useful when the caller
+  /// wants to receive server messages without sending audio.
+  Future<void> startStreaming({Stream<List<int>>? pcmStream}) async {
     if (_isStreaming) return;
 
+    _pcmStream = pcmStream;
     _shouldReconnect = true;
     _retryCount = 0;
     await _connect();
   }
 
   Future<void> _connect() async {
+    if (!_shouldReconnect) return;
+
     try {
       final wsUri = Uri.parse(
         '${ApiConfig.wsUrl}/api/v1/stream?api_key=${ApiConfig.apiKey}',
       );
       debugPrint('WebSocketStreaming: Connecting to $wsUri');
 
-      _channel = WebSocketChannel.connect(wsUri);
-      await _channel!.ready;
+      final channel = WebSocketChannel.connect(wsUri);
+      await channel.ready;
+      // Bail out if `stopStreaming()` raced ahead while we were connecting.
+      if (!_shouldReconnect) {
+        try {
+          await channel.sink.close();
+        } catch (_) {}
+        return;
+      }
+      _channel = channel;
       debugPrint('WebSocketStreaming: Connected');
 
       _retryCount = 0;
       _isStreaming = true;
 
-      // Listen for server responses
-      _wsSubscription = _channel!.stream.listen(
+      _wsSubscription = channel.stream.listen(
         _onServerMessage,
         onError: _onWsError,
         onDone: _onWsDone,
       );
 
-      // Start capturing microphone audio as a PCM stream
-      await _startAudioCapture();
+      _attachAudioSource();
     } catch (e) {
       debugPrint('WebSocketStreaming: Connection failed: $e');
       _isStreaming = false;
@@ -130,29 +142,24 @@ class WebSocketStreamingService {
     }
   }
 
-  Future<void> _startAudioCapture() async {
-    _audioRecorder ??= AudioRecorder();
+  /// Attach a fresh listener on the injected PCM stream. Cancels any prior
+  /// subscription first so reconnects do not leak listeners.
+  void _attachAudioSource() {
+    _audioSubscription?.cancel();
+    _audioSubscription = null;
+    _pcmBuffer.clear();
 
-    final hasPermission = await _audioRecorder!.hasPermission();
-    if (!hasPermission) {
-      debugPrint('WebSocketStreaming: Microphone permission not granted');
+    final source = _pcmStream;
+    if (source == null) {
+      debugPrint('WebSocketStreaming: No PCM source provided — server will receive no audio');
       return;
     }
 
-    final stream = await _audioRecorder!.startStream(
-      const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: _sampleRate,
-        numChannels: 1,
-        autoGain: true,
-        echoCancel: true,
-        noiseSuppress: true,
-      ),
+    _audioSubscription = source.listen(
+      _onAudioData,
+      onError: (e) => debugPrint('WebSocketStreaming: Audio source error: $e'),
     );
-
-    _pcmBuffer.clear();
-    _audioSubscription = stream.listen(_onAudioData);
-    debugPrint('WebSocketStreaming: Audio capture started (PCM 16kHz mono)');
+    debugPrint('WebSocketStreaming: Subscribed to injected PCM source');
   }
 
   void _onAudioData(List<int> data) {
@@ -219,9 +226,9 @@ class WebSocketStreamingService {
     await _cleanupConnection();
     await Future.delayed(delay);
 
-    if (_shouldReconnect) {
-      await _connect();
-    }
+    // Re-check after the delay — `stopStreaming` may have flipped the flag.
+    if (!_shouldReconnect) return;
+    await _connect();
   }
 
   /// Stop streaming and close all resources.
@@ -230,17 +237,23 @@ class WebSocketStreamingService {
     _shouldReconnect = false;
     _isStreaming = false;
 
-    // Send remaining buffered audio before closing
+    // Send any remaining buffered audio before closing.
     if (_pcmBuffer.isNotEmpty && _channel != null) {
       try {
         _channel!.sink.add(Uint8List.fromList(_pcmBuffer));
-        _pcmBuffer.clear();
       } catch (_) {}
     }
+    _pcmBuffer.clear();
 
+    await _detachAudioSource();
     await _cleanupConnection();
-    await _stopAudioCapture();
+    _pcmStream = null;
     debugPrint('WebSocketStreaming: Stopped');
+  }
+
+  Future<void> _detachAudioSource() async {
+    await _audioSubscription?.cancel();
+    _audioSubscription = null;
   }
 
   Future<void> _cleanupConnection() async {
@@ -253,30 +266,18 @@ class WebSocketStreamingService {
     _channel = null;
   }
 
-  Future<void> _stopAudioCapture() async {
-    await _audioSubscription?.cancel();
-    _audioSubscription = null;
-
-    try {
-      await _audioRecorder?.stop();
-    } catch (_) {}
-
-    _pcmBuffer.clear();
-  }
-
   /// Dispose all resources permanently.
   void dispose() {
     _shouldReconnect = false;
     _isStreaming = false;
-    _wsSubscription?.cancel();
     _audioSubscription?.cancel();
+    _wsSubscription?.cancel();
     try {
       _channel?.sink.close();
     } catch (_) {}
-    _audioRecorder?.dispose();
-    _audioRecorder = null;
     _channel = null;
     _pcmBuffer.clear();
+    _pcmStream = null;
     _resultController.close();
   }
 }

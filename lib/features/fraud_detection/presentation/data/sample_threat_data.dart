@@ -504,7 +504,7 @@ class SampleThreatData {
           "Men haqiqatan ham sizning yordamingizga muhtojman. Men chet elda qolib ketdim va favqulodda vaziyat uchun pul kerak. Menga \$2,000 ni sim orqali yuborishingiz mumkinmi? Uyga qaytganimdan so'ng darhol qaytaraman.",
       keywordMatches: [
         KeywordMatch(
-          keyword: "sim orqali o\'tkazma",
+          keyword: "sim orqali o'tkazma",
           category: 'payment_request',
           weight: 0.75,
         ),
@@ -565,7 +565,7 @@ class SampleThreatData {
           confidence: 0.90,
           patterns: [
             "Oddiy suhbat oqimi",
-            "Bosim taktikasi yo\'q",
+            "Bosim taktikasi yo'q",
           ],
         ),
       ),
