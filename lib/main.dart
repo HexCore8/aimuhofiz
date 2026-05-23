@@ -1,8 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'core/services/apk_protection_service.dart';
 import 'core/services/auth_service.dart';
 import 'core/services/sip_service.dart';
 import 'core/services/sip_config_service.dart';
 import 'core/services/telecom_bridge_service.dart';
+import 'core/services/apk_install_interceptor_service.dart';
+import 'features/apk_protection/presentation/bloc/apk_protection_bloc.dart';
+import 'features/apk_protection/presentation/pages/apk_warning_page.dart';
+import 'features/apk_protection/presentation/pages/apk_warnings_history_page.dart';
+import 'features/apk_protection/presentation/pages/unverified_apps_modal.dart';
+import 'features/apk_protection/presentation/widgets/apk_warning_banner.dart';
 import 'features/fraud_detection/presentation/pages/login_page.dart';
 import 'features/fraud_detection/presentation/pages/main_navigation.dart';
 import 'features/fraud_detection/presentation/pages/ongoing_threat_page.dart';
@@ -13,6 +23,7 @@ import 'core/services/audio_recording_service.dart';
 import 'core/services/permission_service.dart';
 import 'core/theme/fraud_detection_theme.dart';
 import 'injection_container.dart' as di;
+import 'injection_container.dart' show sl;
 import 'features/fraud_detection/presentation/pages/threat_overlay_widget.dart';
 
 void main() async {
@@ -31,6 +42,9 @@ void main() async {
 
   // Initialize call monitoring service
   await CallMonitoringService().initialize();
+
+  // Initialize APK protection service (Capability B foundations)
+  await ApkProtectionService().initialize();
 
   // Cleanup old recordings (>30 days)
   AudioRecordingService.cleanupOldRecordings();
@@ -64,6 +78,25 @@ void overlayMain() {
   );
 }
 
+/// Entry point for the [ApkInstallInterceptorActivity] Flutter engine.
+///
+/// Runs a minimal MaterialApp with the full-screen [ApkWarningPage]. The
+/// native side pushes the install payload via the
+/// `uz.aisurface.firiblock/apk_intercept` MethodChannel.
+@pragma("vm:entry-point")
+void apkWarningMain() {
+  WidgetsFlutterBinding.ensureInitialized();
+  final service = ApkInstallInterceptorService();
+  runApp(
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: buildFraudDetectionTheme(isDark: true),
+      themeMode: ThemeMode.dark,
+      home: ApkWarningPage(service: service),
+    ),
+  );
+}
+
 class MyApp extends StatefulWidget {
   const MyApp({super.key});
 
@@ -74,11 +107,20 @@ class MyApp extends StatefulWidget {
 class _MyAppState extends State<MyApp> {
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
   final PermissionService _permissionService = PermissionService();
+  late final ApkProtectionBloc _apkProtectionBloc;
 
   @override
   void initState() {
     super.initState();
+    _apkProtectionBloc = sl<ApkProtectionBloc>();
     _initializeApp();
+  }
+
+  @override
+  void dispose() {
+    _hideApkWarningBanner();
+    _apkProtectionBloc.close();
+    super.dispose();
   }
 
   Future<void> _initializeApp() async {
@@ -86,6 +128,7 @@ class _MyAppState extends State<MyApp> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _requestPermissions();
       await _checkForStoredThreat();
+      _apkProtectionBloc.add(const ScanInstalledAppsEvent());
     });
   }
 
@@ -138,23 +181,107 @@ class _MyAppState extends State<MyApp> {
     }
   }
 
+  void _showApkAuditModal(ApkProtectionConcerned state) {
+    final ctx = navigatorKey.currentContext;
+    if (ctx == null) return;
+    UnverifiedAppsModal.show(
+      ctx,
+      result: state.result,
+      onDismiss: () => _apkProtectionBloc.add(const DismissModalEvent()),
+    );
+  }
+
+  OverlayEntry? _activeBanner;
+  Timer? _bannerAutoHideTimer;
+
+  void _showApkWarningBanner(ApkWarningActive state) {
+    final overlayState = navigatorKey.currentState?.overlay;
+    if (overlayState == null) return;
+    _hideApkWarningBanner();
+
+    final entry = OverlayEntry(
+      builder: (ctx) => Align(
+        alignment: Alignment.topCenter,
+        child: ApkWarningBanner(
+          warning: state.warning,
+          onDismiss: () {
+            _hideApkWarningBanner();
+            _apkProtectionBloc.add(const ApkWarningDismissedEvent());
+          },
+          onTap: () {
+            _hideApkWarningBanner();
+            _apkProtectionBloc.add(const ApkWarningDismissedEvent());
+            final navCtx = navigatorKey.currentContext;
+            if (navCtx != null) {
+              Navigator.of(navCtx).push(
+                MaterialPageRoute(
+                  builder: (_) => const ApkWarningsHistoryPage(),
+                ),
+              );
+            }
+          },
+        ),
+      ),
+    );
+    overlayState.insert(entry);
+    _activeBanner = entry;
+    _bannerAutoHideTimer = Timer(const Duration(seconds: 8), () {
+      _hideApkWarningBanner();
+      _apkProtectionBloc.add(const ApkWarningDismissedEvent());
+    });
+  }
+
+  void _hideApkWarningBanner() {
+    _bannerAutoHideTimer?.cancel();
+    _bannerAutoHideTimer = null;
+    _activeBanner?.remove();
+    _activeBanner = null;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'AI Muhofiz',
-      navigatorKey: navigatorKey,
-      debugShowCheckedModeBanner: false,
-      theme: buildFraudDetectionTheme(isDark: true),
-      themeMode: ThemeMode.dark,
-      home: const _AuthGate(),
-      routes: {
-        '/threat': (context) {
-          return OngoingThreatPage(
-            fraudResult: ThreatOverlayService.currentThreat,
-            phoneNumber: ThreatOverlayService.currentPhoneNumber,
+    return BlocProvider<ApkProtectionBloc>.value(
+      value: _apkProtectionBloc,
+      child: MaterialApp(
+        title: 'AI Muhofiz',
+        navigatorKey: navigatorKey,
+        debugShowCheckedModeBanner: false,
+        theme: buildFraudDetectionTheme(isDark: true),
+        themeMode: ThemeMode.dark,
+        home: const _AuthGate(),
+        routes: {
+          '/threat': (context) {
+            return OngoingThreatPage(
+              fraudResult: ThreatOverlayService.currentThreat,
+              phoneNumber: ThreatOverlayService.currentPhoneNumber,
+            );
+          },
+        },
+        builder: (context, child) {
+          return MultiBlocListener(
+            listeners: [
+              BlocListener<ApkProtectionBloc, ApkProtectionState>(
+                listenWhen: (prev, curr) =>
+                    curr is ApkProtectionConcerned && !curr.modalDismissed,
+                listener: (context, state) {
+                  if (state is ApkProtectionConcerned) {
+                    _showApkAuditModal(state);
+                  }
+                },
+              ),
+              BlocListener<ApkProtectionBloc, ApkProtectionState>(
+                listenWhen: (prev, curr) => curr is ApkWarningActive,
+                listener: (context, state) {
+                  if (state is ApkWarningActive) {
+                    _showApkWarningBanner(state);
+                  }
+                },
+              ),
+            ],
+            child: child ?? const SizedBox.shrink(),
           );
         },
-      },
+      ),
     );
   }
 }

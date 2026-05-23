@@ -21,6 +21,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Vibration for alerts -->
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- APK protection (Phase 4): launch the system installer after user
+         consent. We never bypass the install prompt — we only show ours first. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 
     <uses-feature
         android:name="android.hardware.telephony"
@@ -103,12 +106,114 @@
                 <action android:name="android.telecom.ConnectionService"/>
             </intent-filter>
         </service>
+        <!-- APK protection (Phase 4): intercept APK install intents BEFORE the
+             system installer runs and show our own warning. -->
+        <activity
+            android:name=".ApkInstallInterceptorActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@style/NormalTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode">
+            <intent-filter android:priority="100">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:mimeType="application/vnd.android.package-archive"/>
+            </intent-filter>
+            <intent-filter android:priority="100">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="file"/>
+                <data android:mimeType="application/vnd.android.package-archive"/>
+            </intent-filter>
+            <intent-filter android:priority="100">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:mimeType="application/vnd.android.package-archive"/>
+            </intent-filter>
+        </activity>
+        <!-- APK protection (Phase 4): FileProvider used to serve the staged
+             APK file to the system installer. Authority chosen to be unique
+             so it doesn't collide with other plugins' FileProviders. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.apkfileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/apk_file_provider_paths" />
+        </provider>
+        <!-- APK protection (Phase 5): broadcast receiver for new app installs.
+             Fires a system notification when a fresh package is installed
+             (skips updates and our own package). -->
+        <receiver
+            android:name=".PackageAddedReceiver"
+            android:exported="true">
+            <intent-filter android:priority="50">
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
+        <!-- APK protection: NotificationListenerService.
+             User-granted via Settings -> Notification access. Body text is
+             read in-memory and NEVER persisted (see decision #6). -->
+        <service
+            android:name=".NotificationListener"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="conversations|alerting"/>
+            <meta-data
+                android:name="android.service.notification.disabled_filter_types"
+                android:value="ongoing|silent"/>
+        </service>
     </application>
-    <!-- Required to query activities that can process text -->
+    <!-- APK protection: query messengers + launchable apps for audit purposes.
+         We deliberately AVOID requesting QUERY_ALL_PACKAGES; Play Console reviews are
+         strict on it. The intent filters below cover ~95% of consumer apps.
+         TODO: revisit if Capability B coverage gaps appear in field testing. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- Any app that can be launched (covers consumer apps with an icon). -->
+        <intent>
+            <action android:name="android.intent.action.MAIN"/>
+            <category android:name="android.intent.category.LAUNCHER"/>
+        </intent>
+        <!-- Apps that handle web URLs (browsers + most chat clients). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.BROWSABLE"/>
+            <data android:scheme="https"/>
+        </intent>
+        <!-- Apps that can handle APK MIME (for Phase 4 install interception). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:mimeType="application/vnd.android.package-archive"/>
+        </intent>
+        <!-- Explicit messenger packages we care about for Capability A. -->
+        <package android:name="org.telegram.messenger"/>
+        <package android:name="org.thunderdog.challegram"/>
+        <package android:name="com.whatsapp"/>
+        <package android:name="com.whatsapp.w4b"/>
+        <package android:name="com.viber.voip"/>
+        <package android:name="com.imo.android.imoim"/>
+        <package android:name="org.thoughtcrime.securesms"/>
+        <package android:name="com.facebook.orca"/>
+        <package android:name="com.google.android.apps.messaging"/>
+        <!-- Phase 7 expansion: -->
+        <package android:name="ru.ok.messages"/>
+        <package android:name="com.discord"/>
+        <package android:name="com.zing.zalo"/>
+        <package android:name="com.tencent.mm"/>
     </queries>
 </manifest>

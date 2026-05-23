@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Limits which packages the NotificationListenerService receives events from.
+
+  We never see ambient notifications (calls, system alerts, etc.) and only get
+  the messengers we actually care about. This both improves battery and is
+  required for the privacy story we tell users during onboarding.
+-->
+<notification-listener
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsAction="android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS">
+    <package android:name="org.telegram.messenger" />
+    <package android:name="org.telegram.messenger.web" />
+    <package android:name="org.thunderdog.challegram" />
+    <package android:name="com.whatsapp" />
+    <package android:name="com.whatsapp.w4b" />
+    <package android:name="com.viber.voip" />
+    <package android:name="com.imo.android.imoim" />
+    <package android:name="org.thoughtcrime.securesms" />
+    <package android:name="com.facebook.orca" />
+    <package android:name="com.google.android.apps.messaging" />
+    <package android:name="com.skype.raider" />
+    <package android:name="jp.naver.line.android" />
+    <package android:name="com.kakao.talk" />
+    <!-- Phase 7 expansion: -->
+    <package android:name="ru.ok.messages" />
+    <package android:name="com.discord" />
+    <package android:name="com.zing.zalo" />
+    <package android:name="com.tencent.mm" />
+</notification-listener>

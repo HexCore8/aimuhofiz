@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Cache directory used by ApkInstallInterceptorActivity for staged APKs. -->
+    <cache-path name="apk_installs" path="apk_installs/" />
+</paths>

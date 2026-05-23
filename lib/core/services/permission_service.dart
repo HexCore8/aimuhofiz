@@ -5,6 +5,8 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'notification_listener_bridge.dart';
+
 /// Service to handle all app permissions
 class PermissionService {
   static final PermissionService _instance = PermissionService._internal();
@@ -158,6 +160,19 @@ class PermissionService {
 
     debugPrint('PermissionService: phone=$phone, mic=$mic, overlay=$overlay');
     return phone && mic && overlay;
+  }
+
+  /// Whether the user has granted the NotificationListener access to our app.
+  /// Used by Capability A (APK-receipt warnings). NOT included in the bulk
+  /// permission request — granting is gated by a dedicated onboarding screen.
+  Future<bool> isNotificationListenerEnabled() async {
+    return NotificationListenerBridge().isNotificationListenerEnabled();
+  }
+
+  /// Open the system notification-access screen so the user can grant our app.
+  /// Always pair with onboarding consent before calling.
+  Future<bool> openNotificationListenerSettings() async {
+    return NotificationListenerBridge().openNotificationListenerSettings();
   }
 
   /// Show permission rationale dialog - only if not already shown

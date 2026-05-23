@@ -21,9 +21,13 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL_TELECOM = "uz.aisurface.firiblock/telecom"
     private val CHANNEL_DIALER = "uz.aisurface.firiblock/dialer"
     private val CHANNEL_INCALL = "uz.aisurface.firiblock/incall"
+    private val CHANNEL_INSTALLED_APPS = "uz.aisurface.firiblock/installed_apps"
+    private val CHANNEL_APK_NOTIFICATIONS = "uz.aisurface.firiblock/apk_notifications"
 
     private var telecomChannel: MethodChannel? = null
     private var dialerChannel: MethodChannel? = null
+    private var installedAppsChannel: MethodChannel? = null
+    private var apkNotificationsChannel: MethodChannel? = null
     private var phoneAccountHandle: PhoneAccountHandle? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -75,6 +79,98 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger, CHANNEL_INCALL
         )
         FiribInCallService.methodChannel = inCallChannel
+
+        // Installed apps channel (APK protection feature)
+        installedAppsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, CHANNEL_INSTALLED_APPS
+        )
+        installedAppsChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "listInstalledApps" -> {
+                    try {
+                        result.success(InstalledAppsHelper.listInstalledApps(applicationContext))
+                    } catch (e: Exception) {
+                        Log.e(TAG, "listInstalledApps error: ${e.message}")
+                        result.error("LIST_APPS_FAILED", e.message, null)
+                    }
+                }
+                "getAppIcon" -> {
+                    val pkg = call.argument<String>("packageName")
+                    if (pkg.isNullOrBlank()) {
+                        result.error("INVALID_ARGUMENT", "packageName required", null)
+                    } else {
+                        result.success(InstalledAppsHelper.getAppIcon(applicationContext, pkg))
+                    }
+                }
+                "openAppDetailsSettings" -> {
+                    val pkg = call.argument<String>("packageName")
+                    if (pkg.isNullOrBlank()) {
+                        result.error("INVALID_ARGUMENT", "packageName required", null)
+                    } else {
+                        result.success(
+                            InstalledAppsHelper.openAppDetailsSettings(applicationContext, pkg)
+                        )
+                    }
+                }
+                "openPlayStorePage" -> {
+                    val pkg = call.argument<String>("packageName")
+                    if (pkg.isNullOrBlank()) {
+                        result.error("INVALID_ARGUMENT", "packageName required", null)
+                    } else {
+                        result.success(
+                            InstalledAppsHelper.openPlayStorePage(applicationContext, pkg)
+                        )
+                    }
+                }
+                "isAlternativeStore" -> {
+                    val installer = call.argument<String>("installerPackage")
+                    result.success(InstalledAppsHelper.isAlternativeStore(installer))
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // APK notifications channel (Phase 3 — Capability A).
+        apkNotificationsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, CHANNEL_APK_NOTIFICATIONS
+        )
+        apkNotificationsChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isNotificationListenerEnabled" -> {
+                    result.success(isNotificationListenerEnabled())
+                }
+                "openNotificationListenerSettings" -> {
+                    try {
+                        val intent = Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "openNotificationListenerSettings failed: ${e.message}")
+                        result.success(false)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        // Attach the channel to the bridge so the service can deliver events.
+        NotificationListenerBridge.setChannel(apkNotificationsChannel)
+    }
+
+    override fun onDestroy() {
+        // Detach the channel from the bridge to avoid stale references.
+        NotificationListenerBridge.setChannel(null)
+        super.onDestroy()
+    }
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        val flat = android.provider.Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners",
+        ) ?: return false
+        val expected = ComponentName(this, NotificationListener::class.java)
+            .flattenToString()
+        return flat.split(":").any { it.equals(expected, ignoreCase = true) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
