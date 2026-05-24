@@ -154,9 +154,14 @@ class CallMonitoringService {
         debugPrint('WARNING: Audio recording could not be started');
       }
 
-      // Show overlay (when caller opted in — typical for real calls).
+      // Surface the floating "Qo'ng'iroq tahlil qilinmoqda..." overlay
+      // immediately so the user has visual confirmation we're monitoring,
+      // even before any fraud signal lands.
       if (_useOverlay) {
-        await _showInitialOverlay(phoneNumber);
+        unawaited(ThreatOverlayService.showInitial(phoneNumber)
+            .catchError((Object e) {
+          debugPrint('CallMonitoringService: overlay showInitial failed: $e');
+        }));
       }
 
       // Start server-side real-time streaming, fed from the recorder's PCM
@@ -351,35 +356,20 @@ class CallMonitoringService {
     _lastServerRiskScore = 0;
   }
 
-  /// Show initial overlay when call starts (fallback mode)
-  Future<void> _showInitialOverlay(String phoneNumber) async {
-    final initialResult = FraudResult(
-      score: 0,
-      mlScore: 0,
-      isFraud: false,
-      riskLevel: 'SAFE',
-      keywordsFound: {},
-      totalKeywords: 0,
-      warningMessage: "Qo'ng'iroq tahlil qilinmoqda...",
-    );
-
+  /// Push the latest fraud result to the overlay subsystem. The service
+  /// itself decides whether to show, update, or hide based on the threshold.
+  Future<void> _updateOverlay(
+    FraudResult fraudResult,
+    String phoneNumber,
+  ) async {
     try {
-      await ThreatOverlayService.showThreatOverlay(
-        fraudResult: initialResult,
+      await ThreatOverlayService.update(
+        fraudResult: fraudResult,
         phoneNumber: phoneNumber,
       );
     } catch (e) {
-      debugPrint('Error showing overlay: $e');
+      debugPrint('CallMonitoringService: overlay update failed: $e');
     }
-  }
-
-  /// Update overlay with new fraud result (fallback mode)
-  Future<void> _updateOverlay(
-      FraudResult fraudResult, String phoneNumber) async {
-    await ThreatOverlayService.updateThreatOverlay(
-      fraudResult: fraudResult,
-      phoneNumber: phoneNumber,
-    );
   }
 
   /// Single-entry auto-end path: collapses concurrent callers (local fraud
@@ -484,7 +474,7 @@ class CallMonitoringService {
       await _stopWebSocketStreaming();
 
       if (_useOverlay) {
-        await ThreatOverlayService.hideThreatOverlay();
+        await ThreatOverlayService.hide();
       }
 
       // Stop audio recording and prefer the finalized file path.

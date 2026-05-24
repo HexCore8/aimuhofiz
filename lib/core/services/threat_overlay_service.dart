@@ -1,279 +1,310 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_overlay_window/flutter_overlay_window.dart' as overlay;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import '../services/fraud_detector.dart';
+import 'package:flutter_overlay_window/flutter_overlay_window.dart' as overlay;
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Service to manage floating threat overlay during calls
+import 'fraud_detector.dart';
+
+/// Threat overlay subsystem.
+///
+/// The overlay is the **floating window** the user sees when a call is being
+/// monitored and the fraud score reaches a meaningful level. It runs in a
+/// dedicated Flutter engine launched by the `flutter_overlay_window` plugin
+/// — main↔overlay communication is exclusively through `shareData`.
+///
+/// Lifecycle (from the calling code's POV):
+///
+///   await ThreatOverlayService.initialize();   // once at app start
+///   await ThreatOverlayService.update(result, phone);   // per fraud tick
+///   await ThreatOverlayService.hide();         // on call end
+///
+/// `update` is idempotent and threshold-gated:
+///   * score < [_showThreshold]  → ensure overlay is hidden, return
+///   * score ≥ [_showThreshold]  → show (first time) or push fresh data
+///                                  to the already-running overlay
+///
+/// This replaces the previous service which had a much larger surface
+/// (`showThreatOverlay`, `updateThreatOverlay`, internal flags for
+/// `_isOverlayActive` / `_isOverlayReady`, SharedPreferences-based bridge,
+/// pending-data buffer, etc).
 class ThreatOverlayService {
-  static bool _isOverlayActive = false;
-  static bool _isOverlayReady = false;
-  static String? _pendingShareData;
-  static FraudResult? _currentThreat;
-  static String? _currentPhoneNumber;
-  static final FlutterLocalNotificationsPlugin _notificationsPlugin =
+  /// Fraud score that triggers the overlay. Anything below stays quiet.
+  /// Matches the in-app "Shubhali" threshold used elsewhere.
+  static const double _showThreshold = 30.0;
+
+  /// Settle time after `showOverlay` returns before the overlay's Dart side
+  /// has registered its `overlayListener` and is ready to receive `shareData`.
+  /// 500ms is the plugin's documented "safe" wait on slow devices.
+  static const Duration _overlayMountDelay = Duration(milliseconds: 500);
+
+  static const int _notificationId = 1001;
+  static const String _notifChannelId = 'fraud_detection_channel';
+  static const String _notifChannelName = 'Fraud Detection Alerts';
+
+  static final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
 
-  static bool get isOverlayActive => _isOverlayActive;
-  static FraudResult? get currentThreat => _currentThreat;
-  static String? get currentPhoneNumber => _currentPhoneNumber;
+  static bool _shown = false;
+  static FraudResult? _lastResult;
+  static String? _lastPhoneNumber;
 
-  /// Initialize the overlay service
+  /// Last fraud result that crossed the show threshold. Read by
+  /// `main.dart`'s threat-deeplink logic on cold-start.
+  static FraudResult? get currentThreat => _lastResult;
+  static String? get currentPhoneNumber => _lastPhoneNumber;
+
+  /// Whether the floating window is currently visible.
+  static bool get isOverlayActive => _shown;
+
+  /// Show the overlay at call start in its "analyzing" state. This bypasses
+  /// the score threshold — we want the user to *see* that monitoring is
+  /// active from the moment the call begins, even if no fraud has been
+  /// detected yet. Subsequent calls to [update] will refresh the score in
+  /// place.
+  static Future<void> showInitial(String phoneNumber) async {
+    final placeholder = FraudResult(
+      score: 0,
+      mlScore: 0,
+      isFraud: false,
+      riskLevel: 'SAFE',
+      keywordsFound: const {},
+      totalKeywords: 0,
+      warningMessage: "Qo'ng'iroq tahlil qilinmoqda...",
+    );
+    _lastResult = placeholder;
+    _lastPhoneNumber = phoneNumber;
+    await _storeThreatData(placeholder, phoneNumber);
+    if (!_shown) {
+      await _show(placeholder, phoneNumber);
+    } else {
+      await _shareData(placeholder, phoneNumber);
+    }
+  }
+
+  /// One-time setup. Initialises the local-notification plugin so the
+  /// fallback path works even when the overlay permission was denied.
   static Future<void> initialize() async {
-    // Initialize local notifications
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
     const iosSettings = DarwinInitializationSettings(
       requestAlertPermission: true,
       requestBadgePermission: true,
       requestSoundPermission: true,
     );
-    
     const initSettings = InitializationSettings(
       android: androidSettings,
       iOS: iosSettings,
     );
-
-    await _notificationsPlugin.initialize(
+    await _notifications.initialize(
       initSettings,
-      onDidReceiveNotificationResponse: _onNotificationTapped,
+      onDidReceiveNotificationResponse: (_) {
+        // The main app picks up the stored threat data on next foreground.
+      },
     );
   }
 
-  /// Handle notification tap
-  static void _onNotificationTapped(NotificationResponse response) {
-    // When notification is tapped, the app will open
-    // Navigation will be handled by the main app checking for stored threat data
-    if (response.payload != null) {
-      try {
-        final payload = jsonDecode(response.payload!);
-        if (payload['type'] == 'fraud_alert') {
-          // The threat data is already stored, so the main app will pick it up
-          debugPrint('Notification tapped - fraud alert');
-        }
-      } catch (e) {
-        debugPrint('Error parsing notification payload: $e');
-      }
-    }
-  }
-
-  /// Show the threat overlay when fraud is detected (first time only)
-  static Future<void> showThreatOverlay({
+  /// Push the latest fraud result. If the overlay isn't visible yet (no
+  /// prior [showInitial] call) and the score crosses [_showThreshold], the
+  /// overlay is shown then. If it's already visible, we just push fresh
+  /// data — the overlay stays up for the lifetime of the call (it's only
+  /// torn down by [hide]).
+  static Future<void> update({
     required FraudResult fraudResult,
     required String phoneNumber,
   }) async {
-    debugPrint('ThreatOverlayService.showThreatOverlay called');
-    debugPrint('  - Score: ${fraudResult.score}');
-    debugPrint('  - Phone: $phoneNumber');
-
-    _currentThreat = fraudResult;
-    _currentPhoneNumber = phoneNumber;
-
-    // Store threat data for navigation
+    _lastResult = fraudResult;
+    _lastPhoneNumber = phoneNumber;
     await _storeThreatData(fraudResult, phoneNumber);
 
-    // Only show overlay if not already active — otherwise use shareData for updates
-    if (!_isOverlayActive) {
-      await _showSystemOverlay(fraudResult);
-      // Show notification only on first display
-      await _showNotification(fraudResult, phoneNumber);
+    if (_shown) {
+      await _shareData(fraudResult, phoneNumber);
+      return;
     }
 
-    debugPrint('ThreatOverlayService.showThreatOverlay complete');
-  }
-
-  /// Update an already-visible overlay with new fraud data (no close/reopen)
-  static Future<void> updateThreatOverlay({
-    required FraudResult fraudResult,
-    required String phoneNumber,
-  }) async {
-    _currentThreat = fraudResult;
-    _currentPhoneNumber = phoneNumber;
-    await _storeThreatData(fraudResult, phoneNumber);
-
-    // Send data to the running overlay via shareData — no close/reopen
-    if (_isOverlayActive && Platform.isAndroid) {
-      final data = jsonEncode({
-        'fraud_result': fraudResult.toJson(),
-        'phone_number': phoneNumber,
-      });
-
-      if (!_isOverlayReady) {
-        // Overlay widget hasn't mounted yet — buffer the latest data
-        _pendingShareData = data;
-        return;
-      }
-
-      try {
-        await overlay.FlutterOverlayWindow.shareData(data);
-      } catch (e) {
-        debugPrint('Error sending data to overlay: $e');
-      }
+    // Not yet shown: bring it up only once the score is meaningful.
+    if (fraudResult.score >= _showThreshold) {
+      await _show(fraudResult, phoneNumber);
     }
   }
 
-  /// Store threat data for navigation
-  static Future<void> _storeThreatData(
-    FraudResult fraudResult,
-    String phoneNumber,
-  ) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('last_threat_data', jsonEncode({
-      'fraud_result': fraudResult.toJson(),
-      'phone_number': phoneNumber,
-      'timestamp': DateTime.now().toIso8601String(),
-    }));
-  }
-
-  /// Show system overlay (Android only)
-  /// IMPORTANT: Never request permission during a call - only check if granted
-  static Future<void> _showSystemOverlay(FraudResult fraudResult) async {
-    if (!Platform.isAndroid) return;
+  /// Tear down the overlay and any active notification. Called at call end.
+  static Future<void> hide() async {
+    if (_shown) await _hideOverlayInternal();
     try {
-      debugPrint('_showSystemOverlay: Checking permission...');
+      await _notifications.cancel(_notificationId);
+    } catch (e) {
+      debugPrint('ThreatOverlayService.hide: cancel notif: $e');
+    }
+  }
 
-      // Check if overlay permission is granted - DO NOT request during call
-      final hasPermission = await overlay.FlutterOverlayWindow.isPermissionGranted();
-      debugPrint('_showSystemOverlay: Permission granted = $hasPermission');
+  // --- Internal -------------------------------------------------------------
 
-      if (!hasPermission) {
-        // DO NOT request permission during a call - just use notification fallback
-        debugPrint('_showSystemOverlay: Permission not granted, using notification fallback');
-        return;
-      }
+  static Future<void> _show(FraudResult result, String phoneNumber) async {
+    debugPrint(
+      'ThreatOverlayService: _show (score=${result.score.toStringAsFixed(1)})',
+    );
 
-      // Close any existing overlay first
-      if (_isOverlayActive) {
-        debugPrint('_showSystemOverlay: Closing existing overlay...');
-        try {
-          await overlay.FlutterOverlayWindow.closeOverlay();
-        } catch (e) {
-          debugPrint('_showSystemOverlay: Error closing existing overlay: $e');
-        }
-        _isOverlayActive = false;
-        await Future.delayed(const Duration(milliseconds: 200));
-      }
+    // Always fire the notification — it's the universal fallback.
+    await _fireNotification(result, phoneNumber);
 
-      debugPrint('_showSystemOverlay: Showing new overlay...');
+    if (!Platform.isAndroid) return;
+    final hasPerm = await _hasOverlayPermission();
+    if (!hasPerm) {
+      debugPrint(
+        'ThreatOverlayService: SYSTEM_ALERT_WINDOW not granted — '
+        'notification-only mode',
+      );
+      return;
+    }
 
-      // Show overlay with responsive size — matchParent width (-1) and
-      // wrapContent height (-2) so the overlay adapts to any screen size.
+    try {
       await overlay.FlutterOverlayWindow.showOverlay(
-        height: -2,
-        width: 300,
-        alignment: overlay.OverlayAlignment.topCenter,
-        overlayTitle: "AI Muhofiz - Fraud Alert",
+        overlayTitle: 'AI Muhofiz',
+        overlayContent: 'Tahdid aniqlandi',
         flag: overlay.OverlayFlag.defaultFlag,
         visibility: overlay.NotificationVisibility.visibilityPublic,
-        enableDrag: true,
         positionGravity: overlay.PositionGravity.auto,
+        height: -2, // wrap_content
+        width: -1, // match_parent
+        alignment: overlay.OverlayAlignment.topCenter,
+        enableDrag: true,
       );
-
-      _isOverlayActive = true;
-      _isOverlayReady = false;
-      debugPrint('_showSystemOverlay: Overlay shown, waiting for widget to mount...');
-
-      // Wait for overlay widget to mount and register its listener
-      await Future.delayed(const Duration(milliseconds: 600));
-      _isOverlayReady = true;
-
-      // Flush any data that was queued while the overlay was mounting
-      if (_pendingShareData != null) {
-        try {
-          await overlay.FlutterOverlayWindow.shareData(_pendingShareData!);
-        } catch (e) {
-          debugPrint('_showSystemOverlay: Error flushing pending data: $e');
-        }
-        _pendingShareData = null;
-      }
-
-      debugPrint('_showSystemOverlay: Overlay ready!');
+      _shown = true;
+      // Give the secondary Flutter engine time to mount its widget tree and
+      // register the overlay listener; otherwise the first `shareData` is
+      // dropped on the floor.
+      await Future.delayed(_overlayMountDelay);
+      await _shareData(result, phoneNumber);
     } catch (e) {
-      debugPrint('_showSystemOverlay: Error showing overlay: $e');
-      _isOverlayActive = false;
-      _isOverlayReady = false;
-      // Fallback to notification if overlay fails
+      debugPrint('ThreatOverlayService: showOverlay failed: $e');
+      _shown = false;
     }
   }
 
-  /// Show notification
-  static Future<void> _showNotification(
-    FraudResult fraudResult,
+  static Future<void> _hideOverlayInternal() async {
+    if (!Platform.isAndroid) {
+      _shown = false;
+      return;
+    }
+    try {
+      await overlay.FlutterOverlayWindow.closeOverlay();
+    } catch (e) {
+      debugPrint('ThreatOverlayService: closeOverlay failed: $e');
+    }
+    _shown = false;
+  }
+
+  static Future<void> _shareData(FraudResult result, String phoneNumber) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await overlay.FlutterOverlayWindow.shareData(
+        jsonEncode({
+          'fraud_result': result.toJson(),
+          'phone_number': phoneNumber,
+        }),
+      );
+    } catch (e) {
+      debugPrint('ThreatOverlayService: shareData failed: $e');
+    }
+  }
+
+  static Future<bool> _hasOverlayPermission() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final v = await overlay.FlutterOverlayWindow.isPermissionGranted();
+      return v == true;
+    } catch (e) {
+      debugPrint('ThreatOverlayService: permission probe failed: $e');
+      return false;
+    }
+  }
+
+  static Future<void> _fireNotification(
+    FraudResult result,
     String phoneNumber,
   ) async {
+    final score = result.score.toStringAsFixed(0);
+    final title = result.score >= 70 ? '🔴 Firibgarlik xavfi' : '🟠 Shubhali';
+    final body = '${result.warningMessage}\nXavf darajasi: $score%';
+
     final androidDetails = AndroidNotificationDetails(
-      'fraud_detection_channel',
-      'Fraud Detection Alerts',
-      channelDescription: 'Notifications for detected fraud during calls',
+      _notifChannelId,
+      _notifChannelName,
+      channelDescription: 'Qo\'ng\'iroq paytida firibgarlik ogohlantirishlari',
       importance: Importance.high,
       priority: Priority.high,
       icon: '@mipmap/ic_launcher',
-      styleInformation: BigTextStyleInformation(
-        '${fraudResult.warningMessage}\nRisk Score: ${fraudResult.score.toStringAsFixed(0)}%',
-      ),
-      ongoing: true,
+      styleInformation: BigTextStyleInformation(body),
+      ongoing: result.score >= 70,
       autoCancel: false,
     );
-
     const iosDetails = DarwinNotificationDetails(
       presentAlert: true,
       presentBadge: true,
       presentSound: true,
     );
 
-    final notificationDetails = NotificationDetails(
-      android: androidDetails,
-      iOS: iosDetails,
-    );
-
-    await _notificationsPlugin.show(
-      1001, // Unique ID for fraud alert
-      '🔴 Fraud Alert',
-      '${fraudResult.warningMessage}\nRisk: ${fraudResult.score.toStringAsFixed(0)}%',
-      notificationDetails,
-      payload: jsonEncode({
-        'type': 'fraud_alert',
-        'phone_number': phoneNumber,
-      }),
-    );
-  }
-
-  /// Hide the threat overlay
-  static Future<void> hideThreatOverlay() async {
-    if (_isOverlayActive && Platform.isAndroid) {
-      try {
-        await overlay.FlutterOverlayWindow.closeOverlay();
-      } catch (e) {
-        debugPrint('Error hiding threat overlay: $e');
-      }
+    try {
+      await _notifications.show(
+        _notificationId,
+        title,
+        body,
+        NotificationDetails(android: androidDetails, iOS: iosDetails),
+        payload: jsonEncode({
+          'type': 'fraud_alert',
+          'phone_number': phoneNumber,
+          'score': result.score,
+        }),
+      );
+    } catch (e) {
+      debugPrint('ThreatOverlayService: notification show failed: $e');
     }
-    _isOverlayActive = false;
-    _isOverlayReady = false;
-    _pendingShareData = null;
-
-    // Cancel notification
-    await _notificationsPlugin.cancel(1001);
-
-    // Clear stored threat data after a delay (to allow navigation)
-    // Don't clear immediately in case app needs to read it
   }
 
-  /// Get stored threat data
+  // --- Cold-start deeplink storage -----------------------------------------
+
+  /// Persist the latest threat so `main.dart` can re-open the threat page
+  /// when the user comes back to the app from a notification or overlay tap.
+  static Future<void> _storeThreatData(
+    FraudResult fraudResult,
+    String phoneNumber,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'last_threat_data',
+        jsonEncode({
+          'fraud_result': fraudResult.toJson(),
+          'phone_number': phoneNumber,
+          'timestamp': DateTime.now().toIso8601String(),
+        }),
+      );
+    } catch (e) {
+      debugPrint('ThreatOverlayService: storeThreatData failed: $e');
+    }
+  }
+
   static Future<Map<String, dynamic>?> getStoredThreatData() async {
-    final prefs = await SharedPreferences.getInstance();
-    final data = prefs.getString('last_threat_data');
-    if (data != null) {
-      return jsonDecode(data) as Map<String, dynamic>;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('last_threat_data');
+      if (raw == null) return null;
+      return jsonDecode(raw) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('ThreatOverlayService: getStoredThreatData failed: $e');
+      return null;
     }
-    return null;
   }
 
-  /// Clear stored threat data
   static Future<void> clearStoredThreatData() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('last_threat_data');
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('last_threat_data');
+    } catch (e) {
+      debugPrint('ThreatOverlayService: clearStoredThreatData failed: $e');
+    }
   }
 }
-

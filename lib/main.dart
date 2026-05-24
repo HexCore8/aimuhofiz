@@ -43,12 +43,59 @@ void main() async {
   // dialer intents arrive, so it stays on the critical path.
   TelecomBridgeService.initialize();
 
+  // Wire native call lifecycle from FiribInCallService → CallMonitoringService.
+  // Without this, when the app is the default dialer and a real call arrives,
+  // the InCallService notifies Flutter via MethodChannel but nothing listens —
+  // so the threat overlay never fires. (For SIP calls, CallBloc handles its
+  // own monitoring lifecycle.)
+  _wireNativeCallMonitoring();
+
   runApp(const MyApp());
 
   // Heavy / permission-dependent initialization runs in the background
   // after the first frame. None of these are required for the UI to render
   // and they will be re-checked / re-attempted by their consumers on demand.
   _bootstrapBackgroundServices();
+}
+
+void _wireNativeCallMonitoring() {
+  // Start monitoring (with overlay enabled) the moment a system call goes
+  // ACTIVE — i.e. the user has actually picked up. We don't start at RINGING
+  // because no audio is flowing yet.
+  TelecomBridgeService.onNativeCallStateChanged((state, number) {
+    debugPrint('main: native call $number → $state');
+    if (state == 'ACTIVE') {
+      final service = CallMonitoringService();
+      if (!service.isMonitoring) {
+        unawaited(
+          service.startMonitoringCall(
+            number,
+            direction: 'incoming',
+            callType: 'native',
+            // Real calls happen *outside* our app — the overlay is the only
+            // way to alert the user, so leave it enabled (the default).
+          ).catchError((Object e) {
+            debugPrint('main: startMonitoringCall (native) failed: $e');
+          }),
+        );
+      }
+    } else if (state == 'DISCONNECTED') {
+      final service = CallMonitoringService();
+      if (service.isMonitoring) {
+        unawaited(service.stopMonitoringCall().then((_) {}));
+      }
+    }
+  });
+
+  // Belt-and-braces: also stop monitoring when the call is removed
+  // entirely (covers cases where DISCONNECTED didn't fire first).
+  TelecomBridgeService.onNativeCallRemoved(() {
+    debugPrint('main: native call removed');
+    final service = CallMonitoringService();
+    if (service.isMonitoring) {
+      unawaited(service.stopMonitoringCall().then((_) {}));
+    }
+  });
 }
 
 /// Kick off the non-blocking service warmup. Failures here are logged but
