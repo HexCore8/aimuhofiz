@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'core/config/api_config.dart';
 import 'core/services/apk_protection_service.dart';
 import 'core/services/auth_service.dart';
 import 'core/services/sip_service.dart';
@@ -29,27 +30,36 @@ import 'features/fraud_detection/presentation/pages/threat_overlay_widget.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Only do the *minimum* needed for the first frame here. Everything else
+  // is deferred to _bootstrapBackgroundServices() after runApp(), so the
+  // native launch splash (Android 12+ shows the launcher icon) is replaced
+  // by the Dart UI immediately. Previously, `CallMonitoringService.initialize()`
+  // chained into `speech_to_text.initialize()` which on first launch hung
+  // waiting for RECORD_AUDIO permission — keeping the user stuck on the logo.
+  await ApiConfig.init();
   await di.init();
 
-  // Initialize telecom bridge for default dialer integration
+  // Synchronous platform-channel setup. Cheap and required before native
+  // dialer intents arrive, so it stays on the critical path.
   TelecomBridgeService.initialize();
 
-  // Initialize sound alert service
-  await SoundAlertService().initialize();
-
-  // Initialize overlay service (kept as fallback)
-  await ThreatOverlayService.initialize();
-
-  // Initialize call monitoring service
-  await CallMonitoringService().initialize();
-
-  // Initialize APK protection service (Capability B foundations)
-  await ApkProtectionService().initialize();
-
-  // Cleanup old recordings (>30 days)
-  AudioRecordingService.cleanupOldRecordings();
-
   runApp(const MyApp());
+
+  // Heavy / permission-dependent initialization runs in the background
+  // after the first frame. None of these are required for the UI to render
+  // and they will be re-checked / re-attempted by their consumers on demand.
+  _bootstrapBackgroundServices();
+}
+
+/// Kick off the non-blocking service warmup. Failures here are logged but
+/// must not abort app startup — every consumer of these services tolerates
+/// "not yet initialized" by retrying on first use.
+void _bootstrapBackgroundServices() {
+  unawaited(SoundAlertService().initialize());
+  unawaited(ThreatOverlayService.initialize());
+  unawaited(CallMonitoringService().initialize());
+  unawaited(ApkProtectionService().initialize());
+  AudioRecordingService.cleanupOldRecordings();
 }
 
 /// Initialize SIP after successful authentication.
@@ -84,8 +94,11 @@ void overlayMain() {
 /// native side pushes the install payload via the
 /// `uz.aisurface.aimuhofiz/apk_intercept` MethodChannel.
 @pragma("vm:entry-point")
-void apkWarningMain() {
+void apkWarningMain() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // The hash check fires the moment the install payload arrives, so the key
+  // must be resolved before runApp.
+  await ApiConfig.init();
   final service = ApkInstallInterceptorService();
   runApp(
     MaterialApp(

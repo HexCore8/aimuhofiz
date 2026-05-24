@@ -66,23 +66,44 @@ class DemoFraudBloc extends Bloc<DemoFraudEvent, DemoFraudState> {
     StartDemoEvent event,
     Emitter<DemoFraudState> emit,
   ) async {
-    // Guard against double start.
-    if (state is DemoLiveState) return;
+    // Guard against double start (LIVE) or against the user mashing the
+    // button while we're already booting (STARTING).
+    if (state is DemoLiveState || state is DemoStartingState) return;
 
-    // 1. Ensure microphone permission.
-    final status = await Permission.microphone.request();
-    if (!status.isGranted) {
-      add(const DemoPermissionDeniedEvent());
+    // 1. Give the user IMMEDIATE visual feedback. Permission + recorder
+    // warmup can take 1-3 seconds on first launch; without this state the
+    // screen looks frozen and the user assumes the tap was lost.
+    debugPrint('DemoFraudBloc: requesting microphone permission');
+    emit(const DemoStartingState(step: "Mikrofon ruxsati so'ralmoqda"));
+
+    // 2. Ensure microphone permission.
+    final PermissionStatus status;
+    try {
+      status = await Permission.microphone.request();
+    } catch (e) {
+      debugPrint('DemoFraudBloc: permission request failed: $e');
+      emit(const DemoIdleState(
+        errorMessage:
+            "Mikrofon ruxsatini so'rashda xatolik. Sozlamalardan ruxsat bering.",
+      ));
       return;
     }
 
-    // 2. Reset session-level accumulators.
+    if (!status.isGranted) {
+      debugPrint('DemoFraudBloc: microphone permission not granted ($status)');
+      _resetCallbacks();
+      _startedAt = null;
+      emit(const DemoIdleState(permissionDenied: true));
+      return;
+    }
+
+    // 3. Reset session-level accumulators.
     _accumulatedServerWarnings.clear();
     _serverEverDelivered = false;
     _hasFiredHighRiskHaptic = false;
     _startedAt = DateTime.now();
 
-    // 3. Wire callbacks from the monitoring service into BLoC events.
+    // 4. Wire callbacks from the monitoring service into BLoC events.
     _monitoringService.onFraudDetected = (FraudResult result) {
       if (isClosed) return;
       add(DemoFraudResultArrivedEvent(result));
@@ -92,18 +113,35 @@ class DemoFraudBloc extends Bloc<DemoFraudEvent, DemoFraudState> {
       add(DemoServerStreamResultArrivedEvent(result));
     };
 
-    // 4. Start monitoring in demo mode BEFORE emitting LIVE, so a startup
-    // failure leaves the UI in idle (no flicker).
+    emit(const DemoStartingState(step: "Mikrofon ishga tushirilmoqda"));
+
+    // 5. Start monitoring in demo mode BEFORE emitting LIVE. We bound this
+    // with a watchdog so a hung native call can never leave the user
+    // staring at the spinner indefinitely.
+    debugPrint('DemoFraudBloc: starting monitoring (demo mode)');
     try {
-      await _monitoringService.startMonitoringCall(
-        _demoPhoneNumber,
-        direction: 'outgoing',
-        contactName: 'Demo',
-        callType: 'demo',
-        enableSipAutoEnd: false,
-      );
-    } catch (e) {
-      debugPrint('DemoFraudBloc: failed to start monitoring: $e');
+      await _monitoringService
+          .startMonitoringCall(
+            _demoPhoneNumber,
+            direction: 'outgoing',
+            contactName: 'Demo',
+            callType: 'demo',
+            enableSipAutoEnd: false,
+          )
+          .timeout(const Duration(seconds: 12));
+    } on TimeoutException catch (_) {
+      debugPrint('DemoFraudBloc: startMonitoringCall timed out');
+      _safelyStopMonitoring();
+      _resetCallbacks();
+      _startedAt = null;
+      emit(const DemoIdleState(
+        errorMessage:
+            "Mikrofon javob bermadi. Ilovani qayta ishga tushiring yoki qurilmangizni qayta yoqib ko'ring.",
+      ));
+      return;
+    } catch (e, st) {
+      debugPrint('DemoFraudBloc: failed to start monitoring: $e\n$st');
+      _safelyStopMonitoring();
       _resetCallbacks();
       _startedAt = null;
       emit(const DemoIdleState(
@@ -113,7 +151,25 @@ class DemoFraudBloc extends Bloc<DemoFraudEvent, DemoFraudState> {
       return;
     }
 
-    // 5. Now that the underlying pipeline is up, switch to LIVE.
+    // 6. Verify the microphone capture loop actually engaged. The audio
+    // recorder may have failed silently (busy mic, runtime permission
+    // revocation, broken native lib) and `startMonitoringCall` would still
+    // have returned successfully. Without this check the user gets the
+    // animated LIVE UI but no analysis ever happens.
+    if (!_monitoringService.isAudioCaptureActive) {
+      debugPrint('DemoFraudBloc: audio capture failed to start — aborting');
+      _safelyStopMonitoring();
+      _resetCallbacks();
+      _startedAt = null;
+      emit(const DemoIdleState(
+        errorMessage:
+            "Mikrofonni ochib bo'lmadi. Boshqa ilova (qo'ng'iroq, ovoz yozuvchi) mikrofonni egallab turgan bo'lishi mumkin.",
+      ));
+      return;
+    }
+
+    debugPrint('DemoFraudBloc: monitoring live');
+    // 7. Now that the underlying pipeline is up, switch to LIVE.
     emit(DemoLiveState(
       duration: Duration.zero,
       fraudResult: null,
@@ -124,8 +180,20 @@ class DemoFraudBloc extends Bloc<DemoFraudEvent, DemoFraudState> {
       hasCrossedHighRisk: false,
     ));
 
-    // 6. Start the timer that updates duration and polls transcript.
+    // 8. Start the timer that updates duration and polls transcript.
     _startTimer();
+  }
+
+  /// Best-effort stop. Used by error paths so a half-initialised monitoring
+  /// session doesn't leak into the next demo attempt.
+  void _safelyStopMonitoring() {
+    unawaited(() async {
+      try {
+        await _monitoringService.stopMonitoringCall();
+      } catch (e) {
+        debugPrint('DemoFraudBloc: stopMonitoring during cleanup failed: $e');
+      }
+    }());
   }
 
   Future<void> _onStop(
@@ -269,9 +337,11 @@ class DemoFraudBloc extends Bloc<DemoFraudEvent, DemoFraudState> {
   @override
   Future<void> close() async {
     _stopTimer();
-    // If a demo is live when the BLoC closes, stop monitoring so we don't
-    // leak resources / leave the mic capturing.
-    if (state is DemoLiveState) {
+    // Stop monitoring on any active session — LIVE *or* STARTING. The
+    // STARTING case matters when the user backs out before the recorder
+    // has finished initialising; without this the mic would stay open
+    // until process death.
+    if (state is DemoLiveState || state is DemoStartingState) {
       try {
         await _monitoringService.stopMonitoringCall();
       } catch (e) {

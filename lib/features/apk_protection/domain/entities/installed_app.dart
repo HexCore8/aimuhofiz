@@ -16,6 +16,12 @@ class InstalledApp extends Equatable {
   final String? publisher;
   final String? playStoreUrl;
 
+  /// Raw JSON payload from the server's scan/check response. Carried through
+  /// to the UI so cards can render server-provided Uzbek reasons without
+  /// re-fetching. Format: a `permission_risk` block + `reputation` + optional
+  /// `virustotal` (see [/api/v1/app/scan]).
+  final String? scanSignalsJson;
+
   const InstalledApp({
     required this.packageName,
     required this.appLabel,
@@ -28,12 +34,14 @@ class InstalledApp extends Equatable {
     this.signingCertSha256,
     this.publisher,
     this.playStoreUrl,
+    this.scanSignalsJson,
   });
 
   InstalledApp copyWith({
     LegitimacyVerdict? verdict,
     String? publisher,
     String? playStoreUrl,
+    String? scanSignalsJson,
   }) {
     return InstalledApp(
       packageName: packageName,
@@ -47,6 +55,7 @@ class InstalledApp extends Equatable {
       verdict: verdict ?? this.verdict,
       publisher: publisher ?? this.publisher,
       playStoreUrl: playStoreUrl ?? this.playStoreUrl,
+      scanSignalsJson: scanSignalsJson ?? this.scanSignalsJson,
     );
   }
 
@@ -63,5 +72,6 @@ class InstalledApp extends Equatable {
         verdict,
         publisher,
         playStoreUrl,
+        scanSignalsJson,
       ];
 }

@@ -126,6 +126,20 @@ class MainActivity : FlutterActivity() {
                     val installer = call.argument<String>("installerPackage")
                     result.success(InstalledAppsHelper.isAlternativeStore(installer))
                 }
+                "getAppScanData" -> {
+                    val pkg = call.argument<String>("packageName")
+                    if (pkg.isNullOrBlank()) {
+                        result.error("INVALID_ARGUMENT", "packageName required", null)
+                    } else {
+                        try {
+                            val data = InstalledAppsHelper.getAppScanData(applicationContext, pkg)
+                            result.success(data)
+                        } catch (e: Exception) {
+                            Log.e(TAG, "getAppScanData($pkg) error: ${e.message}")
+                            result.error("SCAN_DATA_FAILED", e.message, null)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

@@ -218,6 +218,7 @@ class ApkProtectionService {
           verdict: result.verdict,
           publisher: result.publisher,
           playStoreUrl: result.playStoreUrl,
+          scanSignalsJson: result.scanSignalsJson,
         );
         switch (result.verdict) {
           case LegitimacyVerdict.trusted:

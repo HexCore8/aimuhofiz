@@ -6,12 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import '../../../dialer/presentation/widgets/call_control_button.dart';
 import '../../../dialer/presentation/widgets/fraud_gauge_widget.dart';
 import '../bloc/demo_fraud_bloc.dart';
+import '../widgets/analyzing_indicator.dart';
 import '../widgets/demo_record_button.dart';
 import '../widgets/demo_transcript_card.dart';
 import '../widgets/demo_warning_chip_list.dart';
+import '../widgets/live_recording_hero.dart';
 
 /// Demo fraud detection page. Single page that flips between three logical
 /// states: idle, live, and summary — driven by [DemoFraudBloc].
@@ -82,6 +83,15 @@ class DemoFraudPage extends StatelessWidget {
         ],
       );
     }
+    if (state is DemoStartingState) {
+      return AppBar(
+        backgroundColor: const Color(0xFF0F1720),
+        elevation: 0,
+        title: const Text('Yuklanmoqda',
+            style: TextStyle(color: Colors.white, fontSize: 18)),
+        centerTitle: true,
+      );
+    }
     return AppBar(
       backgroundColor: const Color(0xFF0F1720),
       elevation: 0,
@@ -99,6 +109,7 @@ class DemoFraudPage extends StatelessWidget {
 
   Widget _buildBody(BuildContext context, DemoFraudState state) {
     if (state is DemoIdleState) return _IdleView(state: state);
+    if (state is DemoStartingState) return _StartingView(state: state);
     if (state is DemoLiveState) return _LiveView(state: state);
     if (state is DemoSummaryState) return _SummaryView(state: state);
     return const SizedBox.shrink();
@@ -345,6 +356,74 @@ class _InlineError extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
+// STARTING (transient — visible for ~1-3 seconds while mic warms up)
+// ---------------------------------------------------------------------------
+
+class _StartingView extends StatelessWidget {
+  final DemoStartingState state;
+  const _StartingView({required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 96,
+              height: 96,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF6B46C1), Color(0xFF3B82F6)],
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF3B82F6).withValues(alpha: 0.35),
+                    blurRadius: 24,
+                    spreadRadius: 1,
+                  ),
+                ],
+              ),
+              child: const Center(
+                child: SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 3,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              "${state.step}...",
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              "Bir necha soniya kuting",
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white54, fontSize: 13),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // LIVE
 // ---------------------------------------------------------------------------
 
@@ -374,93 +453,164 @@ class _LiveViewState extends State<_LiveView> {
   Widget build(BuildContext context) {
     final s = widget.state;
     final score = s.fraudResult?.score ?? 0;
-    final warningColor = _warningColorForScore(score);
+    final accent = riskColor(score.toDouble());
+    final reasonText = s.fraudResult?.warningMessage;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: 16),
-          Center(
-            child: FraudGaugeWidget(
-              fraudResult: s.fraudResult,
-              size: 180,
+    // Tinted page background: the higher the score, the warmer the wash.
+    final tintAlpha = 0.04 + (score / 100) * 0.16;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          center: const Alignment(0, -0.55),
+          radius: 1.1,
+          colors: [
+            accent.withValues(alpha: tintAlpha),
+            const Color(0xFF0F1720),
+          ],
+        ),
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SizedBox(height: 8),
+            // Live recording hero — pulsing rings, score-coloured central
+            // STOP button, amplitude-driven halo.
+            Center(
+              child: LiveRecordingHero(
+                score: score.toDouble(),
+                onStop: () =>
+                    context.read<DemoFraudBloc>().add(const StopDemoEvent()),
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
-          if (s.fraudResult != null)
+            const SizedBox(height: 10),
+            // Tap-to-stop hint so the user knows the central disc is
+            // interactive.
+            Center(
+              child: Text(
+                "Markazga bosib to'xtatish",
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.45),
+                  fontSize: 11,
+                  letterSpacing: 0.4,
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            // Live reason text — either the model's warning message or an
+            // animated "analyzing…" indicator.
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Text(
-                s.fraudResult!.warningMessage,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: warningColor,
-                  fontSize: 14,
-                  fontWeight:
-                      score >= 70 ? FontWeight.w600 : FontWeight.w400,
+              child: _LiveReasonBlock(
+                reason: reasonText,
+                accent: accent,
+                score: score.toDouble(),
+              ),
+            ),
+            const SizedBox(height: 20),
+            if (!s.isSpeechAvailable) _SpeechUnavailableBanner(),
+            if (!s.isSpeechAvailable) const SizedBox(height: 12),
+            // Pipeline status pills — show which engines are live.
+            _PipelineStatusRow(state: s),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded,
+                    color: Colors.white60, size: 14),
+                const SizedBox(width: 6),
+                const Text(
+                  'Server ogohlantirishlari',
+                  style: TextStyle(color: Colors.white60, fontSize: 13),
                 ),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-              ),
-            )
-          else
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16),
-              child: Text(
-                "Tahlil boshlanmoqda...",
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white54, fontSize: 14),
-              ),
+              ],
             ),
-          const SizedBox(height: 18),
-          if (!s.isSpeechAvailable) _SpeechUnavailableBanner(),
-          if (!s.isSpeechAvailable) const SizedBox(height: 12),
-          Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded,
-                  color: Colors.white60, size: 14),
-              const SizedBox(width: 6),
-              const Text(
-                'Server ogohlantirishlari',
-                style: TextStyle(color: Colors.white60, fontSize: 13),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          DemoWarningChipList(
-            warnings: s.serverWarnings,
-            maxVisible: 5,
-          ),
-          const SizedBox(height: 18),
-          DemoTranscriptCard(
-            transcript: s.transcript,
-            isSpeechActive: s.isSpeechActive,
-            height: 200,
-          ),
-          const SizedBox(height: 18),
-          _PipelineStatusRow(state: s),
-          const SizedBox(height: 24),
-          Center(
-            child: CallControlButton(
-              icon: Icons.stop_rounded,
-              label: "To'xtatish",
-              isEndCall: true,
-              onPressed: () =>
-                  context.read<DemoFraudBloc>().add(const StopDemoEvent()),
+            const SizedBox(height: 8),
+            DemoWarningChipList(
+              warnings: s.serverWarnings,
+              maxVisible: 5,
             ),
-          ),
-          const SizedBox(height: 16),
-        ],
+            const SizedBox(height: 18),
+            DemoTranscriptCard(
+              transcript: s.transcript,
+              isSpeechActive: s.isSpeechActive,
+              height: 200,
+            ),
+            const SizedBox(height: 24),
+          ],
+        ),
       ),
     );
   }
+}
 
-  Color _warningColorForScore(double score) {
-    if (score >= 70) return const Color(0xFFD32F2F);
-    if (score >= 30) return const Color(0xFFFFC107);
-    return Colors.white54;
+/// Wraps the "we are analyzing" / "here is the reason" swap so the live view
+/// has one source of truth for what the model is currently saying.
+class _LiveReasonBlock extends StatelessWidget {
+  final String? reason;
+  final Color accent;
+  final double score;
+
+  const _LiveReasonBlock({
+    required this.reason,
+    required this.accent,
+    required this.score,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasReason = reason != null && reason!.trim().isNotEmpty;
+    final isHigh = score >= 70;
+    final isMed = score >= 30;
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 250),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      child: hasReason
+          ? Column(
+              key: const ValueKey('reason'),
+              children: [
+                Text(
+                  isHigh
+                      ? "Yuqori xavf aniqlandi"
+                      : isMed
+                          ? "Shubhali belgilar"
+                          : "Tahlil natijasi",
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 11,
+                    letterSpacing: 1.4,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  reason!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: isHigh
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.86),
+                    fontSize: 14,
+                    height: 1.35,
+                    fontWeight: isHigh ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            )
+          : Padding(
+              key: const ValueKey('analyzing'),
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: AnalyzingIndicator(
+                label: "Tahlil qilinmoqda",
+                color: Colors.white.withValues(alpha: 0.75),
+              ),
+            ),
+    );
   }
 }
 

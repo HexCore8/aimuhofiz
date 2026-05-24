@@ -8,7 +8,7 @@ import '../../domain/entities/detection.dart';
 import '../../../../core/theme/fraud_detection_theme.dart';
 import '../utils/threat_utils.dart';
 import '../models/threat_details_model.dart';
-import '../data/sample_threat_data.dart';
+import '../data/sample_history_data.dart';
 import '../bloc/call_history_bloc.dart';
 
 class ThreatDetailsPage extends StatefulWidget {
@@ -65,17 +65,17 @@ class _ThreatDetailsPageState extends State<ThreatDetailsPage> {
 
   @override
   Widget build(BuildContext context) {
-    // Try to find matching sample data first
-    ThreatDetailsModel? sampleData;
-    try {
-      sampleData = SampleThreatData.allThreats.firstWhere(
-        (element) => element.detection.number == widget.detection.number,
-      );
-    } catch (_) {}
-
-    // Use provided threat details, or sample data, or create from detection
+    // Build details from: 1) caller-supplied override 2) curated sample
+    // details (banking-fraud demos) 3) score-derived defaults. The deeper
+    // fields (flagged reasons, AI analysis, timeline) are filled in by
+    // _ensureCompleteDetails below — from the server analysis JSON if we
+    // have it, otherwise from score-derived heuristics.
+    final sampleDetails = sampleThreatDetailsForNumber(
+      widget.detection.number,
+      widget.detection,
+    );
     var details = widget.threatDetails ??
-        sampleData ??
+        sampleDetails ??
         ThreatDetailsModel.fromDetection(
           widget.detection,
           transcription: widget.detection.reason,

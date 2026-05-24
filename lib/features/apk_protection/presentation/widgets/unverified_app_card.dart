@@ -44,6 +44,29 @@ class _UnverifiedAppCardState extends State<UnverifiedAppCard> {
     }
   }
 
+  /// Extract the top server-provided reasons from the cached scan payload.
+  /// Returns at most 3 reasons (already Uzbek). Empty when there's nothing
+  /// to show — caller decides whether to render a section at all.
+  List<String> get _serverReasons {
+    final raw = widget.app.scanSignalsJson;
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const [];
+      final perm = decoded['permission_risk'];
+      if (perm is! Map) return const [];
+      final reasons = perm['reasons'];
+      if (reasons is! List) return const [];
+      return reasons
+          .whereType<String>()
+          .where((r) => r.trim().isNotEmpty)
+          .take(3)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isFlagged = widget.app.verdict == LegitimacyVerdict.flagged;
@@ -53,6 +76,7 @@ class _UnverifiedAppCardState extends State<UnverifiedAppCard> {
     final publisher = widget.app.publisher;
     final hasPlayStoreLink = widget.app.playStoreUrl != null &&
         widget.app.playStoreUrl!.isNotEmpty;
+    final reasons = _serverReasons;
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -70,6 +94,7 @@ class _UnverifiedAppCardState extends State<UnverifiedAppCard> {
         onTap: widget.onTap,
         borderRadius: BorderRadius.circular(12),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _buildIcon(),
             const SizedBox(width: 12),
@@ -101,7 +126,7 @@ class _UnverifiedAppCardState extends State<UnverifiedAppCard> {
                     const SizedBox(height: 2),
                     Text(
                       publisher,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Color(0xFF9AB6E2),
@@ -110,7 +135,38 @@ class _UnverifiedAppCardState extends State<UnverifiedAppCard> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 4),
+                  if (reasons.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    ...reasons.map((r) => Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '• ',
+                                style: TextStyle(
+                                  color: isFlagged
+                                      ? const Color(0xFFFF6B6B)
+                                      : const Color(0xFFFFC107),
+                                  fontSize: 12,
+                                  height: 1.3,
+                                ),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  r,
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.82),
+                                    fontSize: 12,
+                                    height: 1.3,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )),
+                  ],
+                  const SizedBox(height: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,

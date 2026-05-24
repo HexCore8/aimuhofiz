@@ -7,9 +7,7 @@ import '../bloc/detection_bloc.dart';
 import '../bloc/call_history_bloc.dart';
 import '../../../../injection_container.dart';
 import '../../../../core/services/sip_service.dart';
-import '../../../../core/services/telecom_bridge_service.dart';
-import '../../../dialer/presentation/pages/keypad_page.dart';
-import '../../../dialer/presentation/pages/contacts_page.dart';
+import '../../../apk_protection/presentation/pages/apk_audit_page.dart';
 import '../../../dialer/presentation/pages/incoming_call_page.dart';
 import '../../../dialer/presentation/bloc/call_bloc.dart';
 import '../../../dialer/presentation/bloc/sip_registration_bloc.dart';
@@ -23,8 +21,14 @@ class MainNavigation extends StatefulWidget {
   State<MainNavigation> createState() => _MainNavigationState();
 }
 
+/// Bottom-bar tab order. AI Muhofiz is the primary identity, so it leads.
+/// "Ilova Himoyasi" (APK audit) is the new third tab — replaces Telefon and
+/// Kontaktlar which were removed when the app pivoted away from being a
+/// full softphone.
+enum _NavTab { home, history, apkProtection }
+
 class _MainNavigationState extends State<MainNavigation> {
-  int _currentIndex = 0;
+  _NavTab _currentTab = _NavTab.home;
   late final CallBloc _callBloc;
   late final SipRegistrationBloc _sipRegBloc;
 
@@ -34,17 +38,14 @@ class _MainNavigationState extends State<MainNavigation> {
     _callBloc = CallBloc(sipService: SipService());
     _sipRegBloc = SipRegistrationBloc(sipService: SipService());
 
-    // Listen for incoming calls to show incoming call UI
+    // Listen for incoming calls to show incoming call UI. We keep SIP
+    // monitoring even though the outgoing dialer is gone — incoming-call
+    // protection is the whole point of the app.
     SipService().callEventStream.listen((event) {
       if (event.state == CallStateEnum.CALL_INITIATION &&
           event.direction == 'INCOMING') {
         _showIncomingCallPage(event.remoteNumber);
       }
-    });
-
-    // Listen for dial intents from the system
-    TelecomBridgeService.onDialRequest((number) {
-      setState(() => _currentIndex = 0);
     });
   }
 
@@ -71,7 +72,7 @@ class _MainNavigationState extends State<MainNavigation> {
 
   void _navigateToChat() {
     setState(() {
-      _currentIndex = 3;
+      _currentTab = _NavTab.home;
     });
   }
 
@@ -143,93 +144,76 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 
   Widget _getAppBarTitle() {
-    switch (_currentIndex) {
-      case 0:
-        return const Text('Telefon');
-      case 1:
-        return const Text("Qo'ng'iroqlar Tarixi");
-      case 2:
-        return const Text('Kontaktlar');
-      case 3:
+    switch (_currentTab) {
+      case _NavTab.home:
         return _buildAIMuhofizCard();
-      default:
-        return const Text('AI Muhofiz');
+      case _NavTab.history:
+        return const Text("Qo'ng'iroqlar Tarixi");
+      case _NavTab.apkProtection:
+        return const Text('Ilova Himoyasi');
     }
   }
 
   Widget _getBody() {
-    switch (_currentIndex) {
-      case 0:
-        return MultiBlocProvider(
-          providers: [
-            BlocProvider.value(value: _callBloc),
-            BlocProvider.value(value: _sipRegBloc),
-          ],
-          child: const KeypadPage(),
+    switch (_currentTab) {
+      case _NavTab.home:
+        return BlocProvider(
+          create: (_) => sl<DetectionBloc>(),
+          child: const HomePageContent(),
         );
-      case 1:
+      case _NavTab.history:
         return BlocProvider(
           create: (_) =>
               sl<CallHistoryBloc>()..add(const LoadCallHistoryEvent()),
           child: const HistoryPageContent(),
         );
-      case 2:
-        return BlocProvider.value(
-          value: _callBloc,
-          child: const ContactsPage(),
-        );
-      case 3:
-        return BlocProvider(
-          create: (_) => sl<DetectionBloc>(),
-          child: const HomePageContent(),
-        );
-      default:
-        return const SizedBox.shrink();
+      case _NavTab.apkProtection:
+        // Embedded mode strips the inner Scaffold/AppBar so the page renders
+        // cleanly under MainNavigation's own AppBar.
+        return const ApkAuditPage(embedded: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: _currentIndex == 0
-          ? null
-          : AppBar(
-              title: _getAppBarTitle(),
-              backgroundColor: const Color(0xFF0F1720),
-              elevation: 0,
-              centerTitle: true,
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.settings_outlined),
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => MultiBlocProvider(
-                          providers: [
-                            BlocProvider.value(value: _sipRegBloc),
-                          ],
-                          child: const SettingsPage(),
-                        ),
-                      ),
-                    );
-                  },
+      appBar: AppBar(
+        title: _getAppBarTitle(),
+        backgroundColor: const Color(0xFF0F1720),
+        elevation: 0,
+        centerTitle: true,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => MultiBlocProvider(
+                    providers: [
+                      BlocProvider.value(value: _sipRegBloc),
+                    ],
+                    child: const SettingsPage(),
+                  ),
                 ),
-              ],
-            ),
+              );
+            },
+          ),
+        ],
+      ),
       body: _getBody(),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
+        selectedIndex: _currentTab.index,
         backgroundColor: const Color(0xFF131d2b),
         onDestinationSelected: (index) {
           setState(() {
-            _currentIndex = index;
+            _currentTab = _NavTab.values[index];
           });
         },
         destinations: const [
           NavigationDestination(
-            icon: Icon(Icons.dialpad_outlined),
-            selectedIcon: Icon(Icons.dialpad),
-            label: 'Telefon',
+            icon: Icon(Icons.shield_outlined),
+            selectedIcon: Icon(Icons.shield),
+            label: 'AI Muhofiz',
           ),
           NavigationDestination(
             icon: Icon(Icons.history_outlined),
@@ -237,14 +221,9 @@ class _MainNavigationState extends State<MainNavigation> {
             label: 'Tarix',
           ),
           NavigationDestination(
-            icon: Icon(Icons.contacts_outlined),
-            selectedIcon: Icon(Icons.contacts),
-            label: 'Kontaktlar',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.shield_outlined),
-            selectedIcon: Icon(Icons.shield),
-            label: 'AI Muhofiz',
+            icon: Icon(Icons.apps_outlined),
+            selectedIcon: Icon(Icons.apps),
+            label: 'Ilova Himoyasi',
           ),
         ],
       ),

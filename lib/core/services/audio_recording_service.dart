@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
@@ -36,6 +37,15 @@ class AudioRecordingService {
   StreamSubscription<Uint8List>? _recorderSubscription;
   StreamController<Uint8List>? _pcmController;
 
+  /// Long-lived broadcast controller for amplitude updates. Re-used across
+  /// sessions because UI subscribers attach before recording starts and we
+  /// want them to keep receiving values across stop/restart.
+  final StreamController<double> _amplitudeController =
+      StreamController<double>.broadcast();
+
+  /// Smoothed amplitude (0..1) so the UI doesn't jitter on every chunk.
+  double _lastEmittedAmplitude = 0.0;
+
   bool get isRecording => _isRecording;
   String? get currentFilePath => _currentFilePath;
 
@@ -44,6 +54,11 @@ class AudioRecordingService {
   /// when no recording is in progress.
   Stream<Uint8List> get pcmStream =>
       _pcmController?.stream ?? const Stream.empty();
+
+  /// Broadcast amplitude stream (RMS, normalised to 0..1) derived from the
+  /// PCM chunks. Survives across recording sessions so UI subscribers can
+  /// connect early. Emits 0.0 between sessions.
+  Stream<double> get amplitudeStream => _amplitudeController.stream;
 
   /// Start recording audio for a call. Returns the WAV file path on success,
   /// or null if the microphone is unavailable or the recorder fails to start.
@@ -111,6 +126,37 @@ class AudioRecordingService {
       debugPrint('AudioRecordingService: WAV write error: $e');
     }
     _pcmController?.add(chunk);
+    _emitAmplitude(chunk);
+  }
+
+  /// Compute RMS of a 16-bit signed little-endian PCM chunk and emit a
+  /// smoothed 0..1 amplitude. Smoothing uses an attack/release filter so the
+  /// UI ring grows quickly on speech onset and decays gradually on silence
+  /// — feels alive without flickering on every sample.
+  void _emitAmplitude(Uint8List chunk) {
+    if (chunk.length < 2 || _amplitudeController.isClosed) return;
+
+    final view = ByteData.sublistView(chunk);
+    final sampleCount = chunk.length ~/ 2;
+    int sumSquares = 0;
+    for (var i = 0; i < sampleCount; i++) {
+      final s = view.getInt16(i * 2, Endian.little);
+      sumSquares += s * s;
+    }
+    final rms = math.sqrt(sumSquares / sampleCount);
+    // Map int16 RMS to perceptual 0..1. Pure normalisation by 32768 looks
+    // way too dim because typical speech RMS is ~1500-5000. We compress
+    // logarithmically so the ring responds at conversational volumes.
+    final normalised = (rms / 8000).clamp(0.0, 1.0);
+    final perceptual = math.pow(normalised, 0.6).toDouble();
+
+    // Attack fast, release slow.
+    final attack = perceptual > _lastEmittedAmplitude ? 0.55 : 0.18;
+    final smoothed = _lastEmittedAmplitude +
+        (perceptual - _lastEmittedAmplitude) * attack;
+    _lastEmittedAmplitude = smoothed.clamp(0.0, 1.0);
+
+    _amplitudeController.add(_lastEmittedAmplitude);
   }
 
   /// Stop recording and return the WAV file path. Returns null if no recording
@@ -151,6 +197,10 @@ class AudioRecordingService {
       await _pcmController?.close();
       _pcmController = null;
       _currentFilePath = null;
+
+      // Reset amplitude visualisation to silence.
+      _lastEmittedAmplitude = 0.0;
+      if (!_amplitudeController.isClosed) _amplitudeController.add(0.0);
 
       if (pathSnapshot == null) return null;
       final file = File(pathSnapshot);
@@ -194,6 +244,8 @@ class AudioRecordingService {
     _wavFile = null;
     _currentFilePath = null;
     _pcmByteCount = 0;
+    _lastEmittedAmplitude = 0.0;
+    if (!_amplitudeController.isClosed) _amplitudeController.add(0.0);
   }
 
   /// Build a 44-byte WAV/PCM header. [dataSize] is the PCM payload byte count.
@@ -304,5 +356,7 @@ class AudioRecordingService {
     _recorder = null;
     _currentFilePath = null;
     _pcmByteCount = 0;
+    _lastEmittedAmplitude = 0.0;
+    _amplitudeController.close();
   }
 }

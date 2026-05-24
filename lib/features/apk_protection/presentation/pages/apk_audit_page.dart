@@ -6,12 +6,18 @@ import '../../domain/entities/installed_app.dart';
 import '../bloc/apk_protection_bloc.dart';
 import '../widgets/unverified_app_card.dart';
 
-/// Full-page view of the installed-app audit. Reachable from Settings.
+/// Full-page view of the installed-app audit. Reachable from Settings and
+/// from the bottom navigation bar ("Ilova Himoyasi" tab).
 ///
 /// Phase 5 of the APK fraud-detection feature. Shows last-scan timestamp,
 /// per-tier counts, the list of concerning apps, and a manual rescan button.
+///
+/// When [embedded] is true, the inner Scaffold/AppBar is omitted so a parent
+/// navigation Scaffold can host this page as a tab body.
 class ApkAuditPage extends StatefulWidget {
-  const ApkAuditPage({super.key});
+  final bool embedded;
+
+  const ApkAuditPage({super.key, this.embedded = false});
 
   @override
   State<ApkAuditPage> createState() => _ApkAuditPageState();
@@ -47,54 +53,58 @@ class _ApkAuditPageState extends State<ApkAuditPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0F1720),
-      appBar: AppBar(
-        title: const Text('Ilovalar tekshiruvi'),
-        backgroundColor: const Color(0xFF0F1720),
-        elevation: 0,
-      ),
-      body: BlocConsumer<ApkProtectionBloc, ApkProtectionState>(
-        listenWhen: (prev, curr) =>
-            curr is ApkProtectionAllClear ||
-            curr is ApkProtectionConcerned ||
-            curr is ApkProtectionError ||
-            curr is ApkProtectionUnavailable,
-        listener: (ctx, _) => _refreshLastScanAt(),
-        builder: (ctx, state) {
-          return Column(
-            children: [
-              _buildHeader(state),
-              const Divider(color: Colors.white12, height: 1),
-              Expanded(child: _buildBody(state)),
-              SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: FilledButton.icon(
-                      icon: const Icon(Icons.refresh),
-                      label: Text(
-                        state is ApkProtectionScanning
-                            ? 'Tekshirilmoqda...'
-                            : 'Hozir tekshirish',
-                      ),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF3B82F6),
-                      ),
-                      onPressed: state is ApkProtectionScanning
-                          ? null
-                          : () => _runScan(ctx),
+    final content = BlocConsumer<ApkProtectionBloc, ApkProtectionState>(
+      listenWhen: (prev, curr) =>
+          curr is ApkProtectionAllClear ||
+          curr is ApkProtectionConcerned ||
+          curr is ApkProtectionError ||
+          curr is ApkProtectionUnavailable,
+      listener: (ctx, _) => _refreshLastScanAt(),
+      builder: (ctx, state) {
+        return Column(
+          children: [
+            _buildHeader(state),
+            const Divider(color: Colors.white12, height: 1),
+            Expanded(child: _buildBody(state)),
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.refresh),
+                    label: Text(
+                      state is ApkProtectionScanning
+                          ? 'Tekshirilmoqda...'
+                          : 'Hozir tekshirish',
                     ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF3B82F6),
+                    ),
+                    onPressed: state is ApkProtectionScanning
+                        ? null
+                        : () => _runScan(ctx),
                   ),
                 ),
               ),
-            ],
-          );
-        },
+            ),
+          ],
+        );
+      },
+    );
+
+    if (widget.embedded) return content;
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF0F1720),
+      appBar: AppBar(
+        title: const Text('Ilova Himoyasi'),
+        backgroundColor: const Color(0xFF0F1720),
+        elevation: 0,
       ),
+      body: content,
     );
   }
 

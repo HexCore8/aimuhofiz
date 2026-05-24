@@ -5,175 +5,9 @@ import '../../../../injection_container.dart';
 import '../../../../core/theme/fraud_detection_theme.dart';
 import '../utils/threat_utils.dart';
 import '../../domain/entities/detection.dart';
-import '../data/sample_threat_data.dart';
 import 'package:fl_chart/fl_chart.dart';
-import '../../../../core/services/call_monitoring_service.dart';
 import '../../../demo/presentation/bloc/demo_fraud_bloc.dart';
 import '../../../demo/presentation/pages/demo_fraud_page.dart';
-
-class HomePage extends StatelessWidget {
-  const HomePage({super.key});
-
-  Widget _buildAIMuhofizCard() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Color(0xFF6B46C1), // Purple
-                  Color(0xFF3B82F6), // Blue
-                ],
-              ),
-            ),
-            child: const Icon(
-              Icons.shield,
-              color: Colors.white,
-              size: 24,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'AI Muhofiz',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
-              const Text(
-                "Haqiqiy vaqtda qo'ng'iroqlarni himoya qilish",
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Colors.white70,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0F1720),
-      appBar: AppBar(
-        title: _buildAIMuhofizCard(),
-        backgroundColor: const Color(0xFF0F1720),
-        elevation: 0,
-        centerTitle: false,
-      ),
-      body: BlocProvider(
-        create: (_) => sl<DetectionBloc>()..add(const LoadDetectionsHistoryEvent()),
-        child: const HomePageContent(),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _showDebugMenu(context),
-        backgroundColor: Colors.blue.withValues(alpha:0.5),
-        child: const Icon(Icons.bug_report),
-      ),
-    );
-  }
-
-  void _showDebugMenu(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF0F1720),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) => Container(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Debug: Simulation Menu',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 20),
-            ListTile(
-              leading: const Icon(Icons.call, color: Colors.green),
-              title: const Text('Simulate Incoming Call', style: TextStyle(color: Colors.white)),
-              subtitle: const Text('+998 90 123 45 67', style: TextStyle(color: Colors.white70)),
-              onTap: () async {
-                Navigator.pop(context);
-                await CallMonitoringService().simulateIncomingCall('+998901234567');
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Simulating Call... Monitor Active')),
-                  );
-                }
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.shield, color: Colors.blue),
-              title: const Text('Simulate Safe Text', style: TextStyle(color: Colors.white)),
-              onTap: () async {
-                Navigator.pop(context);
-                await CallMonitoringService().simulateText("salom qalaysiz bugun ob havo juda yaxshi uchrashsak bo'ladimi");
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.warning, color: Colors.orange),
-              title: const Text('Simulate Fraud (High)', style: TextStyle(color: Colors.white)),
-              subtitle: const Text('bank, karta, kod, tezda', style: TextStyle(color: Colors.white70)),
-              onTap: () async {
-                Navigator.pop(context);
-                await CallMonitoringService().simulateText(
-                  "salom men bank xodimiman sizning kartangiz bloklangan tezda menga sms kodini yuboring karta raqamingizni ayting"
-                );
-              },
-            ),
-             ListTile(
-              leading: const Icon(Icons.dangerous, color: Colors.red),
-              title: const Text('Simulate Fraud (Danger)', style: TextStyle(color: Colors.white)),
-              subtitle: const Text('sovrin, politsiya, sir, parol', style: TextStyle(color: Colors.white70)),
-              onTap: () async {
-                Navigator.pop(context);
-                await CallMonitoringService().simulateText(
-                  "siz million so'm yutdingiz sovrin olish uchun tezda parol kodini yuboring hech kimga aytmang bu sir politsiya chaqiramiz"
-                );
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.stop_circle, color: Colors.grey),
-              title: const Text('Stop Monitoring', style: TextStyle(color: Colors.white)),
-              onTap: () async {
-                Navigator.pop(context);
-                await CallMonitoringService().stopMonitoringCall();
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Monitoring Stopped')),
-                  );
-                }
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
 
 class HomePageContent extends StatelessWidget {
   const HomePageContent({super.key});
@@ -187,19 +21,12 @@ class HomePageContent extends StatelessWidget {
         if (state is DetectionsHistoryLoaded) {
           detections = state.detections;
         } else if (state is DetectionsHistoryLoading) {
-          // Keep loading indicator but also show sample data if needed, 
-          // or just wait. For now, let's just show the loading indicator 
-          // as per original logic, but we will append sample data after.
           return const Center(
             child: CircularProgressIndicator(
               color: Colors.white,
             ),
           );
         }
-
-        // Add sample data for demonstration
-        final sampleDetections = SampleThreatData.allThreats.map((e) => e.detection).toList();
-        detections = [...detections, ...sampleDetections];
 
         return SingleChildScrollView(
           padding: const EdgeInsets.all(16.0),

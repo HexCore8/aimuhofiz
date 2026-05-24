@@ -18,11 +18,16 @@ class LegitimacyResult {
   final String? playStoreUrl;
   final bool fromCache;
 
+  /// Raw JSON payload from the server scan/check. Passed through to the UI
+  /// so cards can show server-provided reasons without an extra round-trip.
+  final String? scanSignalsJson;
+
   const LegitimacyResult({
     required this.verdict,
     this.publisher,
     this.playStoreUrl,
     required this.fromCache,
+    this.scanSignalsJson,
   });
 }
 
@@ -79,8 +84,20 @@ class PackageLegitimacyService {
     return results.first;
   }
 
-  /// Resolve verdicts for many packages. Coalesces uncached + non-stub
-  /// + non-alt-store packages into ONE HTTP call. Preserves input order.
+  /// Resolve verdicts for many packages.
+  ///
+  /// Implements the on-device-first classification described in
+  /// `docs/08_ONDEVICE_APP_CHECK.md`:
+  ///
+  ///   1. Cache hit         → return immediately
+  ///   2. Curated stub      → trusted, cached
+  ///   3. **System app**    → trusted on device, NEVER calls the server
+  ///   4. **Store-installed** → trusted on device (installer in alt-store set)
+  ///   5. **Sideloaded**    → per-package `GET /api/v1/app/check` (parallel)
+  ///
+  /// Steps 3-4 are why the audit used to mark every Settings/Camera/Photos as
+  /// "not identified" — those calls never should have happened. Preserves
+  /// input order.
   Future<List<LegitimacyResult>> resolveBatch(List<InstalledAppInfo> infos) async {
     if (infos.isEmpty) return const [];
 
@@ -108,6 +125,19 @@ class PackageLegitimacyService {
         continue;
       }
 
+      // System apps (FLAG_SYSTEM or FLAG_UPDATED_SYSTEM_APP) are trusted by
+      // definition. The phone vetted them — no server lookup needed.
+      if (info.isSystemApp) {
+        final result = const LegitimacyResult(
+          verdict: LegitimacyVerdict.trusted,
+          publisher: 'System app',
+          fromCache: false,
+        );
+        results[info.packageName] = result;
+        await _writeCache(info.packageName, result, cacheTtl);
+        continue;
+      }
+
       final isAltStore =
           await _installedAppsService.isAlternativeStore(info.installerPackage);
       if (isAltStore) {
@@ -122,6 +152,7 @@ class PackageLegitimacyService {
         continue;
       }
 
+      // Sideloaded — needs server verification.
       pendingServerLookup.add(info);
     }
 
@@ -204,18 +235,46 @@ class PackageLegitimacyService {
     List<InstalledAppInfo> pending,
     Map<String, LegitimacyResult> results,
   ) async {
-    Map<String, ServerVerdict>? serverVerdicts;
-    try {
-      serverVerdicts = await _remoteSource!.lookupBatch(
-        pending.map((i) => i.packageName).toList(),
-      );
-    } catch (e) {
-      debugPrint('PackageLegitimacyService: remote lookup failed: $e');
-    }
+    // Each sideloaded app goes through the rich `/api/v1/app/scan` endpoint
+    // which combines permission analysis + reputation + Play + VirusTotal.
+    // We gather permissions/SHA-256 on the device, then fire scans in
+    // parallel — the typical user has at most a handful of truly sideloaded
+    // packages so concurrency is fine and dramatically shortens the audit.
+    final futures = pending.map((info) async {
+      try {
+        // Special-access markers (accessibility, device admin) are injected
+        // by the native side. SHA-256 hashing happens here too — cached
+        // afterwards via the legitimacy cache TTL, so we only pay this cost
+        // once per APK per cache window.
+        final scanData =
+            await _installedAppsService.getAppScanData(info.packageName);
+        if (scanData == null) {
+          return MapEntry<String, ServerScanResult?>(info.packageName, null);
+        }
+        final result = await _remoteSource!.scanApp(
+          packageId: info.packageName,
+          installerTrusted: false, // by definition: we already classified it as sideloaded
+          permissions: scanData.permissions,
+          sha256: scanData.sha256,
+        );
+        return MapEntry<String, ServerScanResult?>(info.packageName, result);
+      } catch (e) {
+        debugPrint(
+          'PackageLegitimacyService: scanApp(${info.packageName}) failed: $e',
+        );
+        return MapEntry<String, ServerScanResult?>(info.packageName, null);
+      }
+    });
+    final serverResults = <String, ServerScanResult?>{
+      for (final entry in await Future.wait(futures)) entry.key: entry.value,
+    };
 
-    if (serverVerdicts == null) {
-      // Network failure path — short TTL + enqueue.
-      for (final info in pending) {
+    var anySuccess = false;
+
+    for (final info in pending) {
+      final scan = serverResults[info.packageName];
+      if (scan == null) {
+        // Treat as a recoverable miss — short TTL + retry queue.
         final result = const LegitimacyResult(
           verdict: LegitimacyVerdict.unverified,
           fromCache: false,
@@ -223,44 +282,36 @@ class PackageLegitimacyService {
         results[info.packageName] = result;
         await _writeCache(info.packageName, result, networkErrorTtl);
         await _enqueueForRetry(info.packageName);
-      }
-      return;
-    }
-
-    for (final info in pending) {
-      final server = serverVerdicts[info.packageName];
-      if (server == null) {
-        final result = const LegitimacyResult(
-          verdict: LegitimacyVerdict.unverified,
-          fromCache: false,
-        );
-        results[info.packageName] = result;
-        await _writeCache(info.packageName, result, unverifiedTtl);
         continue;
       }
+      anySuccess = true;
+      // For flagged/unverified apps with no reputation label, fall back to a
+      // human-readable warning string so the audit card has something to show.
+      final publisher = scan.publisher ?? scan.warning;
+      final signalsJson = jsonEncode(scan.rawJson);
       final result = LegitimacyResult(
-        verdict: server.verdict,
-        publisher: server.publisher,
-        playStoreUrl: server.playUrl ??
-            'https://play.google.com/store/apps/details?id=${info.packageName}',
+        verdict: scan.verdict,
+        publisher: publisher,
+        playStoreUrl: scan.playStoreUrl,
         fromCache: false,
+        scanSignalsJson: signalsJson,
       );
       results[info.packageName] = result;
-      final ttl = server.verdict == LegitimacyVerdict.unverified
+      final ttl = scan.verdict == LegitimacyVerdict.unverified
           ? unverifiedTtl
           : cacheTtl;
       await _writeCache(
         info.packageName,
         result,
         ttl,
-        installCountBand: server.installCountBand,
-        signalsJson:
-            server.signals != null ? jsonEncode(server.signals) : null,
+        signalsJson: signalsJson,
       );
     }
 
-    // Successful round-trip — opportunistically flush any queued retries.
-    unawaited(_flushRetryQueue());
+    if (anySuccess) {
+      // At least one call landed — opportunistically retry queued misses.
+      unawaited(_flushRetryQueue());
+    }
   }
 
   Future<void> _enqueueForRetry(String packageId) async {
@@ -290,35 +341,50 @@ class PackageLegitimacyService {
       if (queue.isEmpty) return;
 
       debugPrint('PackageLegitimacyService: flushing ${queue.length} retries');
-      Map<String, ServerVerdict> verdicts;
-      try {
-        verdicts = await _remoteSource.lookupBatch(queue);
-      } catch (e) {
-        debugPrint('PackageLegitimacyService: flush HTTP failed: $e');
-        return;
-      }
 
       final remaining = <String>[];
+      // Replay each queued package through the rich `/app/scan` endpoint.
+      // We re-gather the on-device payload because the cached permissions
+      // could have changed (user toggled accessibility, added device admin,
+      // app updated with new manifest).
+      final futures = queue.map((pkg) async {
+        try {
+          final scanData = await _installedAppsService.getAppScanData(pkg);
+          if (scanData == null) {
+            return MapEntry<String, ServerScanResult?>(pkg, null);
+          }
+          final result = await _remoteSource.scanApp(
+            packageId: pkg,
+            installerTrusted: false,
+            permissions: scanData.permissions,
+            sha256: scanData.sha256,
+          );
+          return MapEntry<String, ServerScanResult?>(pkg, result);
+        } catch (e) {
+          debugPrint('PackageLegitimacyService: flush $pkg failed: $e');
+          return MapEntry<String, ServerScanResult?>(pkg, null);
+        }
+      });
+      final results = <String, ServerScanResult?>{
+        for (final entry in await Future.wait(futures)) entry.key: entry.value,
+      };
+
       for (final pkg in queue) {
-        final server = verdicts[pkg];
-        if (server == null) {
+        final scan = results[pkg];
+        if (scan == null) {
           remaining.add(pkg);
           continue;
         }
         await _writeCache(
           pkg,
           LegitimacyResult(
-            verdict: server.verdict,
-            publisher: server.publisher,
-            playStoreUrl: server.playUrl,
+            verdict: scan.verdict,
+            publisher: scan.publisher ?? scan.warning,
+            playStoreUrl: scan.playStoreUrl,
             fromCache: false,
           ),
-          server.verdict == LegitimacyVerdict.unverified
-              ? unverifiedTtl
-              : cacheTtl,
-          installCountBand: server.installCountBand,
-          signalsJson:
-              server.signals != null ? jsonEncode(server.signals) : null,
+          scan.verdict == LegitimacyVerdict.unverified ? unverifiedTtl : cacheTtl,
+          signalsJson: jsonEncode(scan.rawJson),
         );
       }
       await prefs.setStringList(_retryQueueKey, remaining);
@@ -338,6 +404,7 @@ class PackageLegitimacyService {
       publisher: cached.publisher,
       playStoreUrl: cached.playUrl,
       fromCache: true,
+      scanSignalsJson: cached.signalsJson,
     );
   }
 

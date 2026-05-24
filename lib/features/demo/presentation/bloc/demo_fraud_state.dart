@@ -7,6 +7,21 @@ abstract class DemoFraudState extends Equatable {
   List<Object?> get props => const [];
 }
 
+/// Transient state shown the moment the user taps "Boshlash" while we wait
+/// for the mic permission grant + recorder warmup. Gives immediate visual
+/// feedback so the screen doesn't look frozen for the 1-3 seconds that
+/// startup can take.
+class DemoStartingState extends DemoFraudState {
+  /// Human-readable status. Updated as the bloc moves through the steps so
+  /// the user knows *what* is currently happening.
+  final String step;
+
+  const DemoStartingState({this.step = "Mikrofon ishga tushirilmoqda"});
+
+  @override
+  List<Object?> get props => [step];
+}
+
 /// Initial / reset state. The user can start a new demo here.
 class DemoIdleState extends DemoFraudState {
   /// True if the user previously denied mic permission. The UI shows a

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../../features/apk_protection/data/models/app_scan_data.dart';
 import '../../features/apk_protection/data/models/installed_app_info.dart';
 
 /// Dart-side wrapper for the native [uz.aisurface.aimuhofiz/installed_apps] MethodChannel.
@@ -85,6 +86,27 @@ class InstalledAppsService {
     } on PlatformException catch (e) {
       debugPrint('InstalledAppsService.openPlayStorePage($packageName): $e');
       return false;
+    }
+  }
+
+  /// Compute the on-device payload for `POST /api/v1/app/scan` — permissions
+  /// (with injected special-access markers) and the APK's SHA-256.
+  ///
+  /// Returns null if the package is uninstalled or the native side fails.
+  /// SHA-256 alone can be tens of milliseconds to seconds depending on APK
+  /// size, so callers should cache the result.
+  Future<AppScanData?> getAppScanData(String packageName) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getAppScanData',
+        {'packageName': packageName},
+      );
+      if (raw == null) return null;
+      return AppScanData.fromMap(raw);
+    } on PlatformException catch (e) {
+      debugPrint('InstalledAppsService.getAppScanData($packageName): $e');
+      return null;
     }
   }
 

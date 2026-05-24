@@ -64,6 +64,7 @@ class InstalledAppInfo {
     required LegitimacyVerdict verdict,
     String? publisher,
     String? playStoreUrl,
+    String? scanSignalsJson,
   }) {
     return InstalledApp(
       packageName: packageName,
@@ -77,6 +78,7 @@ class InstalledAppInfo {
       verdict: verdict,
       publisher: publisher,
       playStoreUrl: playStoreUrl,
+      scanSignalsJson: scanSignalsJson,
     );
   }
 }

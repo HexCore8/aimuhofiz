@@ -169,36 +169,46 @@ class CallMonitoringService {
         _notifyFraudResult(warningResult, phoneNumber);
       }
 
-      // Start analytics (with or without audio)
-      await _callAnalyzer.startListening(
-        onFraudDetected: (FraudResult fraudResult) async {
-          if (!_isMonitoring) return;
-          debugPrint('Fraud Analysis: Score: ${fraudResult.score}');
+      // Start the local STT-driven analyzer in the background. We do NOT
+      // await this call: speech_to_text.initialize() can hang on first
+      // launch (documented in failure record `flutter-app-stuck-on-splash-
+      // from-heavy-main-init`), and the audio recorder + WebSocket pipeline
+      // are the critical path for the demo to feel alive. If STT comes up
+      // later it joins in; if it never does, server-side STT (via the WS
+      // stream) still drives the fraud verdict.
+      unawaited(_callAnalyzer
+          .startListening(
+            onFraudDetected: (FraudResult fraudResult) async {
+              if (!_isMonitoring) return;
+              debugPrint('Fraud Analysis: Score: ${fraudResult.score}');
 
-          // Track the highest fraud result for saving to history
-          if (_lastFraudResult == null ||
-              fraudResult.score > _lastFraudResult!.score) {
-            _lastFraudResult = fraudResult;
-          }
+              // Track the highest fraud result for saving to history
+              if (_lastFraudResult == null ||
+                  fraudResult.score > _lastFraudResult!.score) {
+                _lastFraudResult = fraudResult;
+              }
 
-          // Notify listeners (CallBloc or overlay)
-          _notifyFraudResult(fraudResult, phoneNumber);
+              // Notify listeners (CallBloc or overlay)
+              _notifyFraudResult(fraudResult, phoneNumber);
 
-          // Play sound alert based on threat score
-          if (fraudResult.score >= 30) {
-            await _soundService.playFraudAlert(fraudResult.score);
-          }
+              // Play sound alert based on threat score
+              if (fraudResult.score >= 30) {
+                await _soundService.playFraudAlert(fraudResult.score);
+              }
 
-          // Auto-end call if score reaches 95%
-          if (fraudResult.score >= 95) {
-            await _maybeAutoEndCall(fraudResult);
-          }
-        },
-        onTextRecognized: (String text) {
-          debugPrint('Recognized text: $text');
-        },
-        phoneNumber: phoneNumber,
-      );
+              // Auto-end call if score reaches 95%
+              if (fraudResult.score >= 95) {
+                await _maybeAutoEndCall(fraudResult);
+              }
+            },
+            onTextRecognized: (String text) {
+              debugPrint('Recognized text: $text');
+            },
+            phoneNumber: phoneNumber,
+          )
+          .catchError((Object e) {
+            debugPrint('CallMonitoringService: callAnalyzer.startListening failed (non-fatal): $e');
+          }));
     } catch (e, st) {
       debugPrint('CallMonitoringService: startMonitoringCall failed: $e\n$st');
       // Best-effort cleanup so the next call can start cleanly.
@@ -620,6 +630,14 @@ class CallMonitoringService {
   /// Whether the local speech recognizer is available (mic permission +
   /// recognizer engine present).
   bool get isSpeechAvailable => _callAnalyzer.isSpeechAvailable;
+
+  /// Whether the microphone capture loop actually started successfully.
+  /// Distinct from [isSpeechAvailable] — `record` plugin can fail to open
+  /// the mic (busy, permission revoked at runtime, missing native lib)
+  /// while speech recognition is still "available" from the OS' POV. The
+  /// demo bloc checks this after start so it can surface a real error
+  /// instead of pretending the session is live.
+  bool get isAudioCaptureActive => _audioRecorder.isRecording;
 
   /// Dispose resources
   void dispose() {

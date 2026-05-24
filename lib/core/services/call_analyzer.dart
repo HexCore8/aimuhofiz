@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'fraud_detector.dart';
@@ -29,17 +31,30 @@ class CallAnalyzer {
   // for fraud detection while keeping memory bounded.
   static const int _maxAccumulatedLength = 10000;
 
-  /// Initialize the call analyzer
-  /// Call this once when app starts
+  /// Initialize the call analyzer.
+  ///
+  /// Every speech_to_text call is wrapped with a generous timeout because
+  /// the underlying native plugin is known to hang on first launch (see the
+  /// recorded failure `flutter-app-stuck-on-splash-from-heavy-main-init`).
+  /// CallMonitoringService no longer `await`s this — it runs in the
+  /// background — so the timeouts can be generous: their job is to recover
+  /// from a *permanent* hang, not to gate the demo startup.
   Future<void> initialize() async {
     if (_isInitialized) return;
 
     try {
-      await _fraudDetector.initialize();
-      final available = await _speech.initialize(
-        onStatus: _onSpeechStatus,
-        onError: _onSpeechError,
-      );
+      await _fraudDetector.initialize().timeout(const Duration(seconds: 8));
+    } catch (e) {
+      debugPrint('CallAnalyzer: fraudDetector init failed/timed out: $e');
+    }
+
+    try {
+      final available = await _speech
+          .initialize(
+            onStatus: _onSpeechStatus,
+            onError: _onSpeechError,
+          )
+          .timeout(const Duration(seconds: 15));
 
       if (!available) {
         debugPrint('CallAnalyzer: Speech recognition not available, simulation mode only');
@@ -50,13 +65,22 @@ class CallAnalyzer {
 
       _isSpeechAvailable = true;
 
-      // Resolve the best available locale
-      await _resolveLocale();
+      // Resolve the best available locale — also bounded so a slow recognizer
+      // can't keep us waiting forever.
+      try {
+        await _resolveLocale().timeout(const Duration(seconds: 6));
+      } on TimeoutException {
+        debugPrint('CallAnalyzer: locale resolution timed out, using default');
+      }
 
       _isInitialized = true;
-      debugPrint('CallAnalyzer initialized successfully, locale: $_resolvedLocale');
+      debugPrint('CallAnalyzer: initialized OK, locale=$_resolvedLocale, available=$_isSpeechAvailable');
+    } on TimeoutException {
+      debugPrint('CallAnalyzer: speech_to_text.initialize() timed out after 15s');
+      _isSpeechAvailable = false;
+      _isInitialized = true;
     } catch (e) {
-      debugPrint('Error initializing CallAnalyzer: $e');
+      debugPrint('CallAnalyzer: initialize error: $e');
       _isSpeechAvailable = false;
       _isInitialized = true;
     }
@@ -171,24 +195,29 @@ class CallAnalyzer {
     if (!_shouldKeepListening) return;
 
     try {
-      await _speech.listen(
-        onResult: (result) async {
-          final text = result.recognizedWords;
-          if (text.isNotEmpty) {
-            await processText(text);
-          }
-        },
-        localeId: _resolvedLocale,
-        listenOptions: SpeechListenOptions(
-          listenMode: ListenMode.dictation,
-          partialResults: true,
-          cancelOnError: false,
-        ),
-        listenFor: const Duration(seconds: 30),
-        pauseFor: const Duration(seconds: 5),
-      );
+      await _speech
+          .listen(
+            onResult: (result) async {
+              final text = result.recognizedWords;
+              if (text.isNotEmpty) {
+                await processText(text);
+              }
+            },
+            localeId: _resolvedLocale,
+            listenOptions: SpeechListenOptions(
+              listenMode: ListenMode.dictation,
+              partialResults: true,
+              cancelOnError: false,
+            ),
+            listenFor: const Duration(seconds: 30),
+            pauseFor: const Duration(seconds: 5),
+          )
+          .timeout(const Duration(seconds: 10));
       _isSpeechActive = true;
       debugPrint('CallAnalyzer: Speech listener started (locale: $_resolvedLocale)');
+    } on TimeoutException {
+      _isSpeechActive = false;
+      debugPrint('CallAnalyzer: _speech.listen() timed out — falling back to server-only STT');
     } catch (e) {
       _isSpeechActive = false;
       debugPrint('CallAnalyzer: Speech recognition error: $e');
@@ -203,6 +232,7 @@ class CallAnalyzer {
   /// Process text (either from SpeechToText or Simulation)
   Future<void> processText(String text) async {
     if (!_isListening) return;
+    debugPrint('CallAnalyzer: STT result received ("${text.length > 60 ? "${text.substring(0, 60)}..." : text}")');
 
     if (onTextRecognized != null) {
       onTextRecognized!(text);

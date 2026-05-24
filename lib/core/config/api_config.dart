@@ -1,29 +1,62 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+
 /// Central API configuration.
 ///
-/// Endpoint and credentials are read from `--dart-define` at build time so
-/// CI / release builds can inject production values without source changes.
-/// The dev defaults baked into the binary keep local builds working without
-/// extra flags.
+/// Endpoint URLs are compile-time constants (overridable via `--dart-define`
+/// for CI). The API key is a runtime value loaded from `.env` so it never
+/// has to be hardcoded — set `MUHOFIZ_API_KEY` in `.env` (gitignored).
 ///
-/// Example:
+/// Call [ApiConfig.init] once at app startup BEFORE any network call.
+///
+/// Example for CI:
 ///   flutter build apk --dart-define=MUHOFIZ_BASE_URL=https://api.example.com \
 ///                     --dart-define=MUHOFIZ_WS_URL=wss://api.example.com \
 ///                     --dart-define=MUHOFIZ_API_KEY=...
 class ApiConfig {
   static const String baseUrl = String.fromEnvironment(
     'MUHOFIZ_BASE_URL',
-    defaultValue: 'http://38.210.227.189:8080',
+    defaultValue: 'http://64.225.110.100',
   );
 
   static const String wsUrl = String.fromEnvironment(
     'MUHOFIZ_WS_URL',
-    defaultValue: 'ws://38.210.227.189:8080',
+    defaultValue: 'ws://64.225.110.100',
   );
 
-  static const String apiKey = String.fromEnvironment(
-    'MUHOFIZ_API_KEY',
-    defaultValue: 'muhofiz-demo-key-2024',
-  );
+  /// Resolved API key. Empty string until [init] has run; downstream calls
+  /// that hit the server with an empty key will fail with 401, which is the
+  /// expected loud signal that init was skipped.
+  static String _apiKey = const String.fromEnvironment('MUHOFIZ_API_KEY');
+  static String get apiKey => _apiKey;
+
+  /// Load secrets from `.env`. Idempotent — safe to call from every Flutter
+  /// entry point (`main`, `apkWarningMain`, etc.). Order of precedence:
+  ///
+  /// 1. `--dart-define=MUHOFIZ_API_KEY=...` (CI / release pipeline)
+  /// 2. `.env` file shipped with the build
+  /// 3. Empty string (caller sees a 401 from the server)
+  static Future<void> init() async {
+    // Respect a compile-time override if present.
+    const compileTimeKey =
+        String.fromEnvironment('MUHOFIZ_API_KEY', defaultValue: '');
+    if (compileTimeKey.isNotEmpty) {
+      _apiKey = compileTimeKey;
+      return;
+    }
+
+    try {
+      if (!dotenv.isInitialized) {
+        await dotenv.load(fileName: '.env');
+      }
+      final fromEnv = dotenv.env['MUHOFIZ_API_KEY'];
+      if (fromEnv != null && fromEnv.isNotEmpty) {
+        _apiKey = fromEnv.replaceAll('"', '').replaceAll("'", '').trim();
+      }
+    } catch (e) {
+      debugPrint('ApiConfig.init: could not load .env: $e');
+    }
+  }
 
   // --- Endpoints ---
   /// Batch legitimacy lookup for installed Android package ids.

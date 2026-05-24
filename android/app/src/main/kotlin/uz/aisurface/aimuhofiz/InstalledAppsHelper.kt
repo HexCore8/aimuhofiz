@@ -1,5 +1,7 @@
 package uz.aisurface.aimuhofiz
 
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -15,6 +17,7 @@ import android.provider.Settings
 import android.util.Base64
 import android.util.Log
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.security.MessageDigest
 
 /**
@@ -189,6 +192,119 @@ object InstalledAppsHelper {
         } catch (e: Exception) {
             Log.w(TAG, "openPlayStorePage($packageName) failed: ${e.message}")
             false
+        }
+    }
+
+    /**
+     * Build a payload for `POST /api/v1/app/scan`. Returns null if the package
+     * can't be resolved (e.g. uninstalled between list and scan).
+     *
+     * Contents:
+     *   - permissions: requestedPermissions + injected special-access markers
+     *     for accessibility-service-enabled and active-device-admin status
+     *     (which don't appear in requestedPermissions on Android).
+     *   - sha256: SHA-256 hex of the APK file at [ApplicationInfo.sourceDir].
+     *     Null on read failure (rare; OEM split APKs etc.).
+     *
+     * SHA-256 is the expensive bit — typical APK is 20-100 MB. Callers should
+     * cache results so we don't rehash unchanged APKs on every audit.
+     */
+    fun getAppScanData(context: Context, packageName: String): Map<String, Any?>? {
+        val pm = context.packageManager
+        val pkg: PackageInfo = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+            }
+        } catch (e: PackageManager.NameNotFoundException) {
+            Log.w(TAG, "getAppScanData($packageName): package not found")
+            return null
+        }
+        val ai = pkg.applicationInfo ?: return null
+
+        val permissions = LinkedHashSet<String>()
+        pkg.requestedPermissions?.forEach { perm -> if (!perm.isNullOrBlank()) permissions.add(perm) }
+
+        if (isAccessibilityServiceEnabled(context, packageName)) {
+            permissions.add("android.permission.BIND_ACCESSIBILITY_SERVICE")
+        }
+        if (isDeviceAdminActive(context, packageName)) {
+            permissions.add("android.permission.BIND_DEVICE_ADMIN")
+        }
+
+        val sourcePath = ai.sourceDir
+        val sha256 = if (sourcePath != null) sha256OfApk(File(sourcePath)) else null
+
+        return mapOf(
+            "permissions" to permissions.toList(),
+            "sha256" to sha256,
+            "accessibilityEnabled" to permissions.contains("android.permission.BIND_ACCESSIBILITY_SERVICE"),
+            "deviceAdminActive" to permissions.contains("android.permission.BIND_DEVICE_ADMIN"),
+        )
+    }
+
+    /**
+     * True when an accessibility service belonging to [packageName] is in the
+     * user-enabled accessibility services list. This is the real fraud signal
+     * — having the permission declared isn't enough; it needs to be turned on.
+     */
+    private fun isAccessibilityServiceEnabled(context: Context, packageName: String): Boolean {
+        val raw = try {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            )
+        } catch (e: Exception) {
+            null
+        } ?: return false
+        if (raw.isBlank()) return false
+
+        // Format: "pkg/.ServiceClass:pkg2/.OtherService:..."
+        return raw.split(':').any { entry ->
+            val component = ComponentName.unflattenFromString(entry) ?: return@any false
+            component.packageName == packageName
+        }
+    }
+
+    /**
+     * True when [packageName] has at least one active device-admin component.
+     */
+    private fun isDeviceAdminActive(context: Context, packageName: String): Boolean {
+        return try {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            val admins = dpm?.activeAdmins ?: return false
+            admins.any { it.packageName == packageName }
+        } catch (e: Exception) {
+            Log.w(TAG, "isDeviceAdminActive($packageName) failed: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * SHA-256 hex of the APK file. Streamed in 64 KB chunks so we don't load
+     * the whole file into memory. Returns null on any IO failure.
+     */
+    private fun sha256OfApk(file: File): String? {
+        return try {
+            if (!file.exists() || !file.canRead()) return null
+            val md = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "sha256OfApk(${file.absolutePath}) failed: ${e.message}")
+            null
         }
     }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../bloc/call_history_bloc.dart';
+import '../data/sample_history_data.dart';
 import '../widgets/threat_card_widget.dart';
 import 'threat_details_page.dart';
 import '../../domain/entities/detection.dart';
@@ -77,6 +78,14 @@ class _HistoryPageContentState extends State<HistoryPageContent> {
           isLoading = true;
         }
 
+        // Inject curated demo samples (banking-fraud heavy) interleaved with
+        // real records by timestamp. Samples carry id == null so the
+        // dismissible/server-delete path skips them.
+        if (!isLoading) {
+          allDetections = [...allDetections, ...sampleHistoryDetections]
+            ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+        }
+
         if (allDetections.isEmpty && !isLoading) {
           return Center(
             child: Column(
@@ -134,6 +143,27 @@ class _HistoryPageContentState extends State<HistoryPageContent> {
                   }
 
                   final detection = allDetections[index];
+                  final card = ThreatCardWidget(
+                    detection: detection,
+                    onTap: () {
+                      final bloc = context.read<CallHistoryBloc>();
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => BlocProvider.value(
+                            value: bloc,
+                            child: ThreatDetailsPage(
+                              detection: detection,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  );
+
+                  // Sample records have no server id, so the swipe-to-delete
+                  // path can't run — render them as plain cards.
+                  if (isSampleDetection(detection)) return card;
+
                   return Dismissible(
                     key: ValueKey(detection.id ?? index),
                     direction: DismissDirection.endToStart,
@@ -150,22 +180,7 @@ class _HistoryPageContentState extends State<HistoryPageContent> {
                             );
                       }
                     },
-                    child: ThreatCardWidget(
-                      detection: detection,
-                      onTap: () {
-                        final bloc = context.read<CallHistoryBloc>();
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => BlocProvider.value(
-                              value: bloc,
-                              child: ThreatDetailsPage(
-                                detection: detection,
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+                    child: card,
                   );
                 },
               ),
