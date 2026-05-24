@@ -127,6 +127,9 @@ class DemoFraudBloc extends Bloc<DemoFraudEvent, DemoFraudState> {
             contactName: 'Demo',
             callType: 'demo',
             enableSipAutoEnd: false,
+            // Demo screen already shows the LIVE fraud UI — don't pop a
+            // system overlay on top of it.
+            useOverlay: false,
           )
           .timeout(const Duration(seconds: 12));
     } on TimeoutException catch (_) {

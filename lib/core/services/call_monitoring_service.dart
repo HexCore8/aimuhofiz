@@ -71,8 +71,16 @@ class CallMonitoringService {
   /// External callback for server stream results (set by CallBloc).
   ServerStreamCallback? onServerStreamResult;
 
-  /// Whether to use the overlay (fallback when not default dialer).
-  bool useOverlay = false;
+  /// Whether to show the system overlay for this monitoring session. Defaults
+  /// to true on every `startMonitoringCall` (the user is most often outside
+  /// our app when they take a call, so the overlay is the only visible
+  /// fraud signal). The demo path explicitly turns this off because the
+  /// LIVE view is itself the alert.
+  bool _useOverlay = false;
+
+  /// Public read access to the current session's overlay flag — handy for
+  /// tests and instrumentation.
+  bool get isOverlayEnabled => _useOverlay;
 
   static final CallMonitoringService _instance =
       CallMonitoringService._internal();
@@ -105,6 +113,7 @@ class CallMonitoringService {
     String? contactName,
     String callType = 'voip',
     bool enableSipAutoEnd = true,
+    bool useOverlay = true,
   }) async {
     debugPrint('===== START MONITORING CALL =====');
     debugPrint('Phone number: $phoneNumber');
@@ -126,7 +135,11 @@ class CallMonitoringService {
     _contactName = contactName;
     _callType = callType;
     _enableSipAutoEnd = enableSipAutoEnd;
-    debugPrint('Started monitoring call for: $phoneNumber (type=$callType, sipAutoEnd=$enableSipAutoEnd)');
+    _useOverlay = useOverlay;
+    debugPrint(
+      'Started monitoring call for: $phoneNumber '
+      '(type=$callType, sipAutoEnd=$enableSipAutoEnd, overlay=$useOverlay)',
+    );
 
     try {
       // Start audio recording first — its PCM stream is the source feeding
@@ -141,8 +154,8 @@ class CallMonitoringService {
         debugPrint('WARNING: Audio recording could not be started');
       }
 
-      // Show overlay as fallback (when not using in-call UI)
-      if (useOverlay) {
+      // Show overlay (when caller opted in — typical for real calls).
+      if (_useOverlay) {
         await _showInitialOverlay(phoneNumber);
       }
 
@@ -233,8 +246,8 @@ class CallMonitoringService {
     // Notify CallBloc (VoIP in-call UI)
     onFraudDetected?.call(mergedResult);
 
-    // Update overlay if in fallback mode
-    if (useOverlay) {
+    // Update overlay if this session opted in to it.
+    if (_useOverlay) {
       _updateOverlay(mergedResult, phoneNumber);
     }
   }
@@ -470,7 +483,7 @@ class CallMonitoringService {
       // Stop server-side streaming
       await _stopWebSocketStreaming();
 
-      if (useOverlay) {
+      if (_useOverlay) {
         await ThreatOverlayService.hideThreatOverlay();
       }
 
